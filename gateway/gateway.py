@@ -11,6 +11,11 @@ Texto em windows-1252, uma linha por item, campos separados por TAB. A primeira 
   POST /send?k=KEY&chat=ID   corpo=texto    OK  msg_id
   GET  /poll?k=KEY&since=SEQ&wait=25        OK  seq   e depois: seq  chat_id  saida  silencioso  titulo  remetente  texto
 
+  GET  /photo?k=KEY&chat=ID&msg=ID[&big=1]  a foto da mensagem em BMP de 8 bits (até 240x180, ou 640x480 com big=1)
+
+Com &p=1 em /messages (TG98 1.3), a mensagem com foto ganha um 6º campo "LxA" (tamanho em que a foto
+vem de /photo) e o texto fica só com a legenda, sem "[foto]". Sem p=1 nada muda para o TG98 1.0-1.2.
+
 Com &e=1 em qualquer rota, os emojis de emoji.txt vêm como 0x1E + 2 caracteres (0x30 + n // 64, 0x30 + n % 64),
 onde n é a linha do emoji no arquivo; o TG98 1.2 desenha a imagem. Sem e=1 eles viram texto, como ":D".
 No envio, :nome: (os nomes de emoji.txt, como :joinha:) vira o emoji.
@@ -19,6 +24,7 @@ import asyncio
 import collections
 import datetime
 import hmac
+import io
 import logging
 import os
 import re
@@ -31,6 +37,10 @@ from telethon import TelegramClient, events, utils
 from telethon.tl import types
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+PHOTO_DIR = os.path.join(HERE, "fotos")
+PHOTO_KEEP = 400                 # BMPs guardados em fotos/ (os mais velhos saem)
+PHOTO_SMALL = (240, 180)
+PHOTO_BIG = (640, 480)
 log = logging.getLogger("tg98")
 
 EMOJI = {
@@ -126,6 +136,39 @@ def hour(date):
     if local.date() == datetime.datetime.now().astimezone().date():
         return local.strftime("%H:%M")
     return local.strftime("%d/%m %H:%M")
+
+
+def photo_size(message, box=PHOTO_SMALL):
+    """Tamanho (largura, altura) em que /photo devolve a foto, ou None se a mensagem não tem foto."""
+    photo = getattr(message, "photo", None) if isinstance(message.media, types.MessageMediaPhoto) else None
+    sizes = [s for s in getattr(photo, "sizes", []) or [] if getattr(s, "w", 0) and getattr(s, "h", 0)]
+    if not sizes:
+        return None
+    big = max(sizes, key=lambda s: s.w * s.h)
+    scale = min(box[0] / big.w, box[1] / big.h, 1.0)
+    return max(1, round(big.w * scale)), max(1, round(big.h * scale))
+
+
+def pick_thumb(photo, box):
+    """O menor tamanho do Telegram que ainda cobre a caixa (economiza download)."""
+    sizes = [s for s in getattr(photo, "sizes", []) or [] if getattr(s, "w", 0) and getattr(s, "type", "")]
+    if not sizes:
+        return None
+    sizes.sort(key=lambda s: s.w * s.h)
+    for size in sizes:
+        if size.w >= box[0] or size.h >= box[1]:
+            return size.type            # o Telethon aceita a letra do tamanho ("m", "x", "y"...)
+    return sizes[-1].type
+
+
+def to_bmp(data, size):
+    from PIL import Image
+    im = Image.open(io.BytesIO(data)).convert("RGB")
+    im = im.resize(size, Image.LANCZOS)
+    out = io.BytesIO()
+    palette = im.quantize(256)                                   # 256 cores escolhidas para esta foto
+    im.quantize(palette=palette, dither=Image.Dither.FLOYDSTEINBERG).save(out, "BMP")   # com pontilhado, sem faixas
+    return out.getvalue()
 
 
 def describe(message):
@@ -250,10 +293,17 @@ class Gateway:
                         except Exception:  # noqa: BLE001
                             names[sid] = ""
                     who = names[sid]
-                lines.append([str(message.id), hour(message.date), str(int(message.out)), who, describe(message)])
+                size = photo_size(message) if get("p") == "1" else None
+                if size:
+                    lines.append([str(message.id), hour(message.date), str(int(message.out)), who,
+                                  message.message or "", "%dx%d" % size])
+                else:
+                    lines.append([str(message.id), hour(message.date), str(int(message.out)), who, describe(message)])
             if get("read") == "1" and messages:
                 await self.client.send_read_acknowledge(entity, max_id=messages[0].id)
             return 200, lines
+        if path == "/photo":
+            return await self.photo(get("chat"), get("msg"), get("big") == "1")
         if path == "/send" and method == "POST":
             text = from98(body.decode("cp1252", "replace"))
             if not text:
@@ -277,6 +327,31 @@ class Gateway:
                 lines.append([str(seq), str(chat_id), str(out), str(muted), title, sender, text])
             return 200, lines
         return 404, [["ERRO", "rota desconhecida"]]
+
+    async def photo(self, chat, msg, big):
+        if not re.fullmatch(r"-?\d+", chat or "") or not re.fullmatch(r"\d+", msg or ""):
+            return 400, [["ERRO", "chat/msg invalidos"]]
+        path = os.path.join(PHOTO_DIR, "%s_%s%s.bmp" % (chat, msg, "_g" if big else ""))
+        if os.path.exists(path):
+            with open(path, "rb") as f:
+                return 200, f.read()
+        message = await self.client.get_messages(await self.entity(chat), ids=int(msg))
+        box = PHOTO_BIG if big else PHOTO_SMALL
+        size = photo_size(message, box) if message and message.media else None
+        if not size:
+            return 404, [["ERRO", "mensagem sem foto"]]
+        data = await self.client.download_media(message, file=bytes, thumb=pick_thumb(message.photo, box))
+        if not data:
+            return 404, [["ERRO", "foto indisponivel"]]
+        bmp = await asyncio.get_running_loop().run_in_executor(None, to_bmp, data, size)
+        os.makedirs(PHOTO_DIR, exist_ok=True)
+        with open(path + ".tmp", "wb") as f:
+            f.write(bmp)
+        os.replace(path + ".tmp", path)
+        old = sorted((e.stat().st_mtime, e.path) for e in os.scandir(PHOTO_DIR) if e.name.endswith(".bmp"))
+        for _, name in old[:-PHOTO_KEEP]:
+            os.remove(name)
+        return 200, bmp
 
     async def handle(self, reader, writer):
         status, lines = 500, [["ERRO", "falha interna"]]
@@ -302,9 +377,13 @@ class Gateway:
         except Exception as error:  # noqa: BLE001 - devolve o erro ao 98 em vez de derrubar
             log.exception("erro atendendo %s", peer)
             status, lines = 500, [["ERRO", f"{type(error).__name__}: {error}"[:200]]]
-        payload = "".join("\t".join(to98(field, emoji) for field in line) + "\r\n" for line in lines).encode("cp1252", "replace")
+        if isinstance(lines, bytes):
+            payload, ctype = lines, "image/bmp"
+        else:
+            payload = "".join("\t".join(to98(field, emoji) for field in line) + "\r\n" for line in lines).encode("cp1252", "replace")
+            ctype = "text/plain; charset=windows-1252"
         reason = {200: "OK", 400: "Bad Request", 403: "Forbidden", 404: "Not Found"}.get(status, "Error")
-        writer.write((f"HTTP/1.0 {status} {reason}\r\nContent-Type: text/plain; charset=windows-1252\r\n"
+        writer.write((f"HTTP/1.0 {status} {reason}\r\nContent-Type: {ctype}\r\n"
                       f"Content-Length: {len(payload)}\r\nConnection: close\r\n\r\n").encode() + payload)
         try:
             await writer.drain()
@@ -319,7 +398,7 @@ async def main():
         log.error("Falta API_ID/API_HASH. Rode: ~/tg98/.venv/bin/python ~/tg98/login.py")
         sys.exit(3)
     client = TelegramClient(os.path.join(HERE, "tg98"), int(env["API_ID"]), env["API_HASH"],
-                            device_model="Windows 98 (TG98)", system_version="Windows 98 SE", app_version="TG98 1.2")
+                            device_model="Windows 98 (TG98)", system_version="Windows 98 SE", app_version="TG98 1.3")
     await client.connect()
     if not await client.is_user_authorized():
         log.error("Sem login. Rode: ~/tg98/.venv/bin/python ~/tg98/login.py")

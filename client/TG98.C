@@ -18,10 +18,11 @@
 #include <string.h>
 
 #define APP_TITLE   "TG98"
-#define APP_VERSION "1.2"
+#define APP_VERSION "1.3"
 #define WM_TG_EVENT (WM_APP + 1)
 #define WM_TG_STATE (WM_APP + 2)
 #define WM_TG_TRAY  (WM_APP + 3)
+#define WM_TG_PHOTO (WM_APP + 4)
 #ifndef WM_MOUSEWHEEL
 #define WM_MOUSEWHEEL 0x020A
 #endif
@@ -80,8 +81,27 @@ typedef struct {
     char when[16];
     char sender[48];
     char *text;
+    char id[16];
+    int pw, ph;         /* tamanho da foto que a ponte manda (0 = sem foto) */
+    int dw, dh;         /* tamanho em que a foto aparece no balao */
     int y, h, w;        /* posicao no painel, altura total, largura do balao */
 } CHATMSG;
+
+/* fotos recebidas: a ponte manda BMP de 8 bits; ficam aqui entre uma recarga e outra da conversa */
+enum { PH_LOADING = 1, PH_OK, PH_FAIL };
+typedef struct {
+    char chat[24], id[16];
+    int state;
+    char *data;                 /* BMP inteiro; bmi e bits apontam para dentro */
+    BITMAPINFO *bmi;
+    const char *bits;
+} PHOTO;
+typedef struct {
+    char chat[24], id[16];
+    char *data;
+    int len;
+} PHOTO_JOB;
+#define MAX_PHOTOS 32
 
 static HINSTANCE g_inst;
 static HWND g_main, g_list, g_chat, g_input, g_send, g_emoji_btn, g_picker;
@@ -110,6 +130,12 @@ static int g_new = 0;          /* mensagens novas desde a ultima vez que a janel
 static volatile int g_quit = 0;
 static HDC g_emo_dc, g_emom_dc;    /* folha de emojis e mascara (1 = transparente) */
 static int g_pick_hot = -1;
+static PHOTO g_photos[MAX_PHOTOS];
+static int g_photo_next = 0, g_photo_busy = 0;
+static HWND g_viewer;
+static char *g_view_data;
+static BITMAPINFO *g_view_bmi;
+static const char *g_view_bits;
 
 static const COLORREF g_palette[8] = {
     RGB(0xE1, 0x70, 0x76), RGB(0x7B, 0xC8, 0x62), RGB(0xE5, 0xA6, 0x4E), RGB(0x65, 0xAA, 0xDD),
@@ -624,7 +650,7 @@ static void draw_avatar(HDC dc, int x, int y, int size, const char *seed, const 
  * Faz um pedido HTTP/1.0 a ponte. Devolve o corpo (malloc, o chamador libera) ou NULL.
  * timeout em segundos.
  */
-static char *http(const char *method, const char *path, const char *body, int timeout)
+static char *http_n(const char *method, const char *path, const char *body, int timeout, int *out_len)
 {
     SOCKET s;
     struct sockaddr_in addr;
@@ -684,14 +710,188 @@ static char *http(const char *method, const char *path, const char *body, int ti
         return NULL;
     }
     bodyp += 4;
-    memmove(buf, bodyp, strlen(bodyp) + 1);
+    len -= (int)(bodyp - buf);
+    memmove(buf, bodyp, len);
+    buf[len] = '\0';
+    if (out_len) *out_len = len;
     return buf;
+}
+
+static char *http(const char *method, const char *path, const char *body, int timeout)
+{
+    return http_n(method, path, body, timeout, NULL);
 }
 
 /* Monta "/rota?k=CHAVE&..." */
 static void make_path(char *out, const char *route, const char *extra)
 {
     sprintf(out, "/%s?k=%s&e=1%s%s", route, g_key, extra && *extra ? "&" : "", extra ? extra : "");
+}
+
+/* ------------------------------------------------------------------ fotos */
+
+/* Confere um BMP de 8 ou 24 bits vindo da ponte e acha o cabecalho e os pixels. */
+static int parse_bmp(char *data, int len, BITMAPINFO **bmi, const char **bits)
+{
+    const BITMAPFILEHEADER *fh = (const BITMAPFILEHEADER *)data;
+    const BITMAPINFOHEADER *ih = (const BITMAPINFOHEADER *)(data + sizeof(BITMAPFILEHEADER));
+    if (!data || len <= (int)(sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER))) return 0;
+    if (data[0] != 'B' || data[1] != 'M' || ih->biSize < sizeof(BITMAPINFOHEADER)) return 0;
+    if ((ih->biBitCount != 8 && ih->biBitCount != 24) || (long)fh->bfOffBits >= len) return 0;
+    *bmi = (BITMAPINFO *)ih;
+    *bits = data + fh->bfOffBits;
+    return 1;
+}
+
+static PHOTO *find_photo(const char *chat, const char *id)
+{
+    int i;
+    for (i = 0; i < MAX_PHOTOS; i++)
+        if (g_photos[i].state && !strcmp(g_photos[i].id, id) && !strcmp(g_photos[i].chat, chat)) return &g_photos[i];
+    return NULL;
+}
+
+static DWORD WINAPI photo_thread(LPVOID arg)
+{
+    PHOTO_JOB *job = (PHOTO_JOB *)arg;
+    char path[200], extra[80];
+    sprintf(extra, "chat=%s&msg=%s", job->chat, job->id);
+    make_path(path, "photo", extra);
+    job->data = http_n("GET", path, NULL, 30, &job->len);
+    PostMessage(g_main, WM_TG_PHOTO, 0, (LPARAM)job);
+    return 0;
+}
+
+/* Pede uma foto por vez; quando ela chega o painel redesenha e pede a proxima que estiver na tela. */
+static void photo_request(const CHATMSG *m)
+{
+    PHOTO *ph;
+    PHOTO_JOB *job;
+    HANDLE th;
+    DWORD tid;
+    if (g_photo_busy || find_photo(g_cur, m->id)) return;
+    job = (PHOTO_JOB *)calloc(1, sizeof(PHOTO_JOB));
+    if (!job) return;
+    ph = &g_photos[g_photo_next];
+    g_photo_next = (g_photo_next + 1) % MAX_PHOTOS;
+    free(ph->data);
+    memset(ph, 0, sizeof(*ph));
+    copyz(ph->chat, g_cur, sizeof(ph->chat));
+    copyz(ph->id, m->id, sizeof(ph->id));
+    ph->state = PH_LOADING;
+    copyz(job->chat, ph->chat, sizeof(job->chat));
+    copyz(job->id, ph->id, sizeof(job->id));
+    th = CreateThread(NULL, 0, photo_thread, job, 0, &tid);
+    if (!th) {
+        ph->state = PH_FAIL;
+        free(job);
+        return;
+    }
+    CloseHandle(th);
+    g_photo_busy = 1;
+}
+
+static void on_photo(PHOTO_JOB *job)
+{
+    PHOTO *ph = find_photo(job->chat, job->id);
+    g_photo_busy = 0;
+    if (ph && ph->state == PH_LOADING) {
+        if (parse_bmp(job->data, job->len, &ph->bmi, &ph->bits)) {
+            ph->data = job->data;
+            job->data = NULL;
+            ph->state = PH_OK;
+        } else ph->state = PH_FAIL;
+    }
+    free(job->data);
+    free(job);
+    InvalidateRect(g_chat, NULL, FALSE);
+}
+
+static void paint_viewer(HWND hwnd)
+{
+    PAINTSTRUCT ps;
+    HDC dc = BeginPaint(hwnd, &ps);
+    RECT r;
+    GetClientRect(hwnd, &r);
+    if (g_view_bmi) {
+        LONG h = g_view_bmi->bmiHeader.biHeight;
+        if (h < 0) h = -h;
+        SetStretchBltMode(dc, COLORONCOLOR);
+        StretchDIBits(dc, 0, 0, r.right, r.bottom, 0, 0, g_view_bmi->bmiHeader.biWidth, h, g_view_bits, g_view_bmi,
+                      DIB_RGB_COLORS, SRCCOPY);
+    }
+    EndPaint(hwnd, &ps);
+}
+
+static LRESULT CALLBACK viewer_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    switch (msg) {
+    case WM_PAINT:
+        paint_viewer(hwnd);
+        return 0;
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_LBUTTONUP:
+        DestroyWindow(hwnd);
+        return 0;
+    case WM_KEYDOWN:
+        if (wp == VK_ESCAPE || wp == VK_RETURN || wp == VK_SPACE) DestroyWindow(hwnd);
+        return 0;
+    case WM_DESTROY:
+        free(g_view_data);
+        g_view_data = NULL;
+        g_view_bmi = NULL;
+        g_viewer = NULL;
+        return 0;
+    }
+    return DefWindowProc(hwnd, msg, wp, lp);
+}
+
+/* Duplo clique numa foto: busca a versao grande (ate 640x480) e mostra numa janela propria. */
+static void open_viewer(const CHATMSG *m)
+{
+    char path[200], extra[80], title[96], *data;
+    int len = 0, w, h;
+    HCURSOR old;
+    BITMAPINFO *bmi;
+    const char *bits;
+    RECT r;
+    sprintf(extra, "chat=%s&msg=%s&big=1", g_cur, m->id);
+    make_path(path, "photo", extra);
+    set_status("Buscando a foto grande...");
+    old = SetCursor(LoadCursor(NULL, IDC_WAIT));
+    data = http_n("GET", path, NULL, 40, &len);
+    SetCursor(old);
+    if (!parse_bmp(data, len, &bmi, &bits)) {
+        free(data);
+        set_status("N\xe3o deu para baixar a foto.");
+        return;
+    }
+    if (g_viewer) DestroyWindow(g_viewer);
+    g_view_data = data;
+    g_view_bmi = bmi;
+    g_view_bits = bits;
+    w = bmi->bmiHeader.biWidth;
+    h = bmi->bmiHeader.biHeight < 0 ? -bmi->bmiHeader.biHeight : bmi->bmiHeader.biHeight;
+    SetRect(&r, 0, 0, w, h);
+    AdjustWindowRectEx(&r, WS_POPUP | WS_CAPTION | WS_SYSMENU, FALSE, WS_EX_TOOLWINDOW);
+    sprintf(title, "Foto%s%.60s  (clique ou Esc fecha)", m->out ? "" : " de ", m->out ? "" : m->sender);
+    g_viewer = CreateWindowEx(WS_EX_TOOLWINDOW, "TG98Foto", title, WS_POPUP | WS_CAPTION | WS_SYSMENU,
+                              CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, g_main, NULL, g_inst, NULL);
+    if (!g_viewer) {
+        free(g_view_data);
+        g_view_data = NULL;
+        g_view_bmi = NULL;
+        return;
+    }
+    {
+        RECT mr;
+        GetWindowRect(g_main, &mr);
+        SetWindowPos(g_viewer, NULL, mr.left + (mr.right - mr.left - (r.right - r.left)) / 2,
+                     mr.top + (mr.bottom - mr.top - (r.bottom - r.top)) / 2, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
+    }
+    ShowWindow(g_viewer, SW_SHOW);
+    set_status("Clique na foto ou aperte Esc para fechar.");
 }
 
 /* ------------------------------------------------------------------ bandeja */
@@ -762,12 +962,24 @@ static void layout_chat(void)
         CHATMSG *m = &g_msgs[i];
         SetRect(&r, 0, 0, maxw - 20, 0);
         SelectObject(dc, g_font);
-        if (has_emoji(m->text))
+        if (m->pw && !m->text[0])
+            r.bottom = r.right = 0;     /* foto sem legenda */
+        else if (has_emoji(m->text))
             r.bottom = rich_wrap(dc, m->text, 0, 0, maxw - 20, 0, (int *)&r.right);
         else
             DrawText(dc, m->text[0] ? m->text : " ", -1, &r, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX | DT_EXPANDTABS);
         w = r.right + 20;
         m->h = r.bottom + 26;           /* margens + linha da hora */
+        if (m->pw) {
+            m->dw = m->pw;
+            m->dh = m->ph;
+            if (m->dw > maxw - 12) {    /* janela estreita: encolhe a foto */
+                m->dh = m->dh * (maxw - 12) / m->dw;
+                m->dw = maxw - 12;
+            }
+            if (m->dw + 12 > w) w = m->dw + 12;
+            m->h += m->dh + (r.bottom ? 6 : 0);
+        }
         if (show_sender(m)) {
             RECT n;
             SetRect(&n, 0, 0, maxw, 0);
@@ -823,6 +1035,27 @@ static void paint_bubble(HDC dc, const CHATMSG *m, int top)
         SetRect(&r, left + 10, y, left + m->w - 10, y + 16);
         rich_at(dc, g_bold, g_palette[hash_text(m->sender) % 8], &r, m->sender, DT_SINGLELINE | DT_END_ELLIPSIS);
         y += 16;
+    }
+    if (m->pw) {
+        PHOTO *ph = find_photo(g_cur, m->id);
+        int px = left + (m->w - m->dw) / 2;
+        if (!ph) {
+            photo_request(m);
+            ph = find_photo(g_cur, m->id);
+        }
+        if (ph && ph->state == PH_OK) {
+            LONG bh = ph->bmi->bmiHeader.biHeight;
+            if (bh < 0) bh = -bh;
+            SetStretchBltMode(dc, COLORONCOLOR);
+            StretchDIBits(dc, px, y, m->dw, m->dh, 0, 0, ph->bmi->bmiHeader.biWidth, bh, ph->bits, ph->bmi,
+                          DIB_RGB_COLORS, SRCCOPY);
+        } else {
+            fill_rect(dc, px, y, px + m->dw, y + m->dh, m->out ? RGB(0xDC, 0xEE, 0xC8) : RGB(0xE4, 0xEA, 0xEF));
+            SetRect(&r, px, y, px + m->dw, y + m->dh);
+            text_at(dc, g_font, C_GRAY, &r, ph && ph->state == PH_FAIL ? "foto indispon\xedvel" : "carregando foto...",
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        }
+        y += m->dh + 6;
     }
     SetRect(&r, left + 10, y, left + m->w - 10, top + m->h - 16);
     rich_at(dc, g_font, C_TEXT, &r, m->text, DT_WORDBREAK | DT_EXPANDTABS);
@@ -944,7 +1177,8 @@ static LRESULT CALLBACK chat_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_LBUTTONDBLCLK: {
         int i = msg_at(HIWORD(lp));
-        if (i >= 0) copy_text(g_msgs[i].text);
+        if (i >= 0 && g_msgs[i].pw) open_viewer(&g_msgs[i]);
+        else if (i >= 0) copy_text(g_msgs[i].text);
         return 0;
     }
     default:
@@ -1089,7 +1323,7 @@ static void load_messages(void)
     int n, idx;
     HCURSOR old;
     if (!g_cur[0]) return;
-    sprintf(extra, "chat=%s&n=40&read=1", g_cur);
+    sprintf(extra, "chat=%s&n=40&read=1&p=1", g_cur);
     make_path(path, "messages", extra);
     old = SetCursor(LoadCursor(NULL, IDC_WAIT));
     resp = http("GET", path, NULL, 30);
@@ -1114,6 +1348,10 @@ static void load_messages(void)
         m->text = convert_text(f[4]);
         if (!m->text) break;
         m->out = atoi(f[2]);
+        copyz(m->id, f[0], sizeof(m->id));
+        m->pw = m->ph = 0;
+        if (n >= 6 && sscanf(f[5], "%dx%d", &m->pw, &m->ph) != 2) m->pw = m->ph = 0;
+        if (m->pw <= 0 || m->ph <= 0 || m->pw > 640 || m->ph > 480) m->pw = m->ph = 0;
         copyz(m->when, f[1], sizeof(m->when));
         copyz(m->sender, f[3], sizeof(m->sender));
         g_nmsgs++;
@@ -1123,7 +1361,7 @@ static void load_messages(void)
     if (idx >= 0) g_dialogs[idx].unread = 0;
     sprintf(g_subtitle, "%d mensage%s", g_nmsgs, g_nmsgs == 1 ? "m" : "ns");
     invalidate_header();
-    set_status("Enter envia, Shift+Enter quebra a linha. O sorriso escolhe um emoji. Duplo clique copia.");
+    set_status("Enter envia, Shift+Enter quebra a linha. O sorriso escolhe um emoji. Duplo clique copia (ou amplia a foto).");
     fill_list();
     layout_chat();
     scroll_to_bottom();
@@ -1454,7 +1692,8 @@ static LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                        "As mensagens passam por uma ponte (gateway.py)\n"
                        "que fala com o Telegram pela sua conta.\n\n"
                        "Enter envia, Shift+Enter quebra a linha.\n"
-                       "Duplo clique num bal\xe3o copia a mensagem.\n"
+                       "Duplo clique num bal\xe3o copia a mensagem;\n"
+                       "numa foto, abre a foto grande.\n"
                        "Minimizar deixa o TG98 s\xf3 na bandeja.\n"
                        "O bot\xe3o do sorriso escolhe um emoji (vai como :nome:).\n\n"
                        "Emojis: Twemoji (CC-BY 4.0), github.com/jdecked/twemoji\n\n"
@@ -1465,6 +1704,9 @@ static LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         }
         break;
+    case WM_TG_PHOTO:
+        on_photo((PHOTO_JOB *)lp);
+        return 0;
     case WM_TG_EVENT:
         if (lp) {
             on_event((char *)lp);
@@ -1582,6 +1824,13 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     wc.hInstance = inst;
     wc.hCursor = LoadCursor(NULL, IDC_ARROW);
     wc.lpszClassName = "TG98Emoji";
+    RegisterClass(&wc);
+
+    memset(&wc, 0, sizeof(wc));
+    wc.lpfnWndProc = viewer_proc;
+    wc.hInstance = inst;
+    wc.hCursor = LoadCursor(NULL, IDC_ARROW);
+    wc.lpszClassName = "TG98Foto";
     RegisterClass(&wc);
 
     memset(&wc, 0, sizeof(wc));

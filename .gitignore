@@ -9,3 +9,4 @@ client/*.obj
 client/*.RES
 client/BUILD.LOG
 client/TG98.INI
+gateway/fotos/

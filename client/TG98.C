@@ -1061,7 +1061,7 @@ static LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                        "que fala com o Telegram pela sua conta.\n\n"
                        "Enter envia, Shift+Enter quebra a linha.\n"
                        "Duplo clique num bal\xe3o copia a mensagem.\n"
-                       "Minimizar deixa o TG98 s\xf3 na bandeja.", APP_TITLE, MB_ICONINFORMATION);
+                       "Minimizar deixa o TG98 s\xf3 na bandeja.\n\n\xa9 Copyright Eliel9012 2026", APP_TITLE, MB_ICONINFORMATION);
             return 0;
         case IDM_EXIT:
             DestroyWindow(hwnd);

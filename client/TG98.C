@@ -18,7 +18,7 @@
 #include <string.h>
 
 #define APP_TITLE   "TG98"
-#define APP_VERSION "1.1"
+#define APP_VERSION "1.2"
 #define WM_TG_EVENT (WM_APP + 1)
 #define WM_TG_STATE (WM_APP + 2)
 #define WM_TG_TRAY  (WM_APP + 3)
@@ -31,6 +31,9 @@
 #define IDC_CHAT    102
 #define IDC_INPUT   103
 #define IDC_SEND    104
+#define IDC_EMOJI   105
+#define IDB_EMOJI   2
+#define IDB_EMOJIM  3
 #define IDM_REFRESH 201
 #define IDM_ABOUT   202
 #define IDM_EXIT    203
@@ -38,6 +41,8 @@
 
 #define MAX_DIALOGS 100
 #define MAX_MSGS    200
+
+#include "EMOJI.H"
 
 /* medidas da janela */
 #define LEFT_W      240
@@ -79,7 +84,7 @@ typedef struct {
 } CHATMSG;
 
 static HINSTANCE g_inst;
-static HWND g_main, g_list, g_chat, g_input, g_send;
+static HWND g_main, g_list, g_chat, g_input, g_send, g_emoji_btn, g_picker;
 static HFONT g_font, g_bold, g_small, g_big, g_avatar;
 static HBRUSH g_white_brush, g_chat_brush;
 static HICON g_icon, g_icon_small;
@@ -103,6 +108,8 @@ static int g_chat_w = 0, g_chat_h = 0;
 static int g_tray = 0;
 static int g_new = 0;          /* mensagens novas desde a ultima vez que a janela foi vista */
 static volatile int g_quit = 0;
+static HDC g_emo_dc, g_emom_dc;    /* folha de emojis e mascara (1 = transparente) */
+static int g_pick_hot = -1;
 
 static const COLORREF g_palette[8] = {
     RGB(0xE1, 0x70, 0x76), RGB(0x7B, 0xC8, 0x62), RGB(0xE5, 0xA6, 0x4E), RGB(0x65, 0xAA, 0xDD),
@@ -120,8 +127,13 @@ static char *xstrdup(const char *s)
 
 static void copyz(char *dst, const char *src, int size)
 {
+    int len;
     strncpy(dst, src ? src : "", size - 1);
     dst[size - 1] = '\0';
+    /* nao deixa um emoji (0x1E + 2 caracteres) cortado no fim */
+    len = (int)strlen(dst);
+    if (len >= 1 && dst[len - 1] == '\x1e') dst[len - 1] = '\0';
+    else if (len >= 2 && dst[len - 2] == '\x1e') dst[len - 2] = '\0';
 }
 
 /* Divide a linha em campos separados por TAB (altera a linha). */
@@ -241,6 +253,355 @@ static void text_at(HDC dc, HFONT font, COLORREF color, RECT *r, const char *tex
     SelectObject(dc, old);
 }
 
+/* ------------------------------------------------------------------ emojis */
+
+/*
+ * A ponte manda cada emoji como 0x1E + 2 caracteres ('0' + n / 64, '0' + n % 64), onde n e a linha
+ * dele em emoji.txt. Aqui ele vira uma imagem 16x16 da folha EMOJI.BMP.
+ */
+#define EMOJI_W (EMOJI_SIZE + 1)
+#define PICK_COLS 16
+#define PICK_CELL 22
+
+/* Se p comeca um emoji, devolve o numero dele (EMOJI_N = desconhecido); senao -1. */
+static int emoji_at(const char *p)
+{
+    const unsigned char *u = (const unsigned char *)p;
+    int n;
+    if (u[0] != 0x1E) return -1;
+    if (u[1] < 0x30 || u[1] >= 0x70 || u[2] < 0x30 || u[2] >= 0x70) return -1;
+    n = (u[1] - 0x30) * 64 + (u[2] - 0x30);
+    return n < EMOJI_N ? n : EMOJI_N;
+}
+
+static void load_emoji(void)
+{
+    HDC screen = GetDC(NULL);
+    HBITMAP color = LoadBitmap(g_inst, MAKEINTRESOURCE(IDB_EMOJI));
+    HBITMAP mask = LoadBitmap(g_inst, MAKEINTRESOURCE(IDB_EMOJIM));
+    if (color && mask) {
+        g_emo_dc = CreateCompatibleDC(screen);
+        g_emom_dc = CreateCompatibleDC(screen);
+        SelectObject(g_emo_dc, color);
+        SelectObject(g_emom_dc, mask);
+    }
+    ReleaseDC(NULL, screen);
+}
+
+static void draw_emoji(HDC dc, int x, int y, int n)
+{
+    int sx, sy;
+    COLORREF oldbk, oldfg;
+    if (n >= EMOJI_N || !g_emo_dc) {
+        RECT r;
+        SetRect(&r, x, y, x + EMOJI_SIZE, y + EMOJI_SIZE);
+        DrawText(dc, "*", 1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        return;
+    }
+    sx = (n % EMOJI_COLS) * EMOJI_SIZE;
+    sy = (n / EMOJI_COLS) * EMOJI_SIZE;
+    /* mascara monocromatica: 1 vira a cor de fundo (branco), 0 vira a do texto (preto) */
+    oldbk = SetBkColor(dc, RGB(255, 255, 255));
+    oldfg = SetTextColor(dc, RGB(0, 0, 0));
+    BitBlt(dc, x, y, EMOJI_SIZE, EMOJI_SIZE, g_emom_dc, sx, sy, SRCAND);
+    BitBlt(dc, x, y, EMOJI_SIZE, EMOJI_SIZE, g_emo_dc, sx, sy, SRCPAINT);
+    SetBkColor(dc, oldbk);
+    SetTextColor(dc, oldfg);
+}
+
+static int has_emoji(const char *s)
+{
+    for (; *s; s++) if (emoji_at(s) >= 0) return 1;
+    return 0;
+}
+
+/* tamanho em bytes da unidade em p: 3 para um emoji, 1 para o resto */
+#define UNIT(p) (emoji_at(p) >= 0 ? 3 : 1)
+
+/* Largura de len bytes de texto com emojis. */
+static int piece_width(HDC dc, const char *s, int len)
+{
+    int w = 0, i = 0, start = 0;
+    SIZE sz;
+    while (i < len) {
+        if (emoji_at(s + i) >= 0) {
+            if (i > start) {
+                GetTextExtentPoint32(dc, s + start, i - start, &sz);
+                w += sz.cx;
+            }
+            w += EMOJI_W;
+            i += 3;
+            start = i;
+        } else {
+            i++;
+        }
+    }
+    if (i > start) {
+        GetTextExtentPoint32(dc, s + start, i - start, &sz);
+        w += sz.cx;
+    }
+    return w;
+}
+
+/* Desenha len bytes numa linha de altura lh; devolve a largura. */
+static int piece_draw(HDC dc, int x, int y, int lh, int th, const char *s, int len)
+{
+    int x0 = x, i = 0, start = 0, n;
+    SIZE sz;
+    while (i <= len) {
+        n = i < len ? emoji_at(s + i) : -2;
+        if (n == -1) {
+            i++;
+            continue;
+        }
+        if (i > start) {
+            TextOut(dc, x, y + (lh - th) / 2, s + start, i - start);
+            GetTextExtentPoint32(dc, s + start, i - start, &sz);
+            x += sz.cx;
+        }
+        if (n == -2) break;
+        draw_emoji(dc, x, y + (lh - EMOJI_SIZE) / 2, n);
+        x += EMOJI_W;
+        i += 3;
+        start = i;
+    }
+    return x - x0;
+}
+
+static int is_break(char c)
+{
+    return c == '\r' || c == '\n' || c == '\x1f';
+}
+
+/*
+ * Texto com emojis quebrando linhas em maxw (como DT_WORDBREAK). Com draw = 0 so mede.
+ * Devolve a altura; em *width a largura da linha mais comprida.
+ */
+static int rich_wrap(HDC dc, const char *text, int left, int top, int maxw, int draw, int *width)
+{
+    TEXTMETRIC tm;
+    const char *p = text, *sp, *w;
+    int x = 0, y = 0, widest = 0, lh, th, spw, ww;
+    GetTextMetrics(dc, &tm);
+    th = tm.tmHeight;
+    lh = th > EMOJI_SIZE ? th : EMOJI_SIZE;
+    while (*p) {
+        if (*p == '\r') {
+            p++;
+            continue;
+        }
+        if (is_break(*p)) {
+            y += lh;
+            x = 0;
+            p++;
+            continue;
+        }
+        sp = p;
+        while (*p == ' ') p++;
+        w = p;
+        while (*p && *p != ' ' && !is_break(*p)) p += UNIT(p);
+        spw = piece_width(dc, sp, (int)(w - sp));
+        ww = piece_width(dc, w, (int)(p - w));
+        if (x > 0 && x + spw + ww > maxw) {      /* a palavra vai para a linha seguinte */
+            y += lh;
+            x = 0;
+            spw = 0;
+        }
+        if (ww > maxw) {                          /* palavra maior que a linha: quebra onde couber */
+            const char *q = w;
+            x += spw;
+            while (q < p) {
+                int u = UNIT(q), uw = piece_width(dc, q, u);
+                if (x > 0 && x + uw > maxw) {
+                    if (x > widest) widest = x;
+                    y += lh;
+                    x = 0;
+                }
+                if (draw) piece_draw(dc, left + x, top + y, lh, th, q, u);
+                x += uw;
+                q += u;
+            }
+        } else {
+            if (draw) piece_draw(dc, left + x + spw, top + y, lh, th, w, (int)(p - w));
+            x += spw + ww;
+        }
+        if (x > widest) widest = x;
+    }
+    if (width) *width = widest;
+    return y + lh;
+}
+
+/* Uma linha com emojis, cortada com "..." se nao couber. */
+static void rich_line(HDC dc, const char *text, RECT *r)
+{
+    TEXTMETRIC tm;
+    const char *p;
+    int maxw = r->right - r->left, ellw, x = 0, lh, th, y;
+    char line[512], *q = line;
+    for (p = text; *p && q < line + sizeof(line) - 1; p++) *q++ = is_break(*p) ? ' ' : *p;
+    *q = '\0';
+    GetTextMetrics(dc, &tm);
+    th = tm.tmHeight;
+    lh = th > EMOJI_SIZE ? th : EMOJI_SIZE;
+    y = r->top + (r->bottom - r->top - lh) / 2;
+    if (y < r->top - 1) y = r->top - 1;
+    if (piece_width(dc, line, (int)strlen(line)) <= maxw) {
+        piece_draw(dc, r->left, y, lh, th, line, (int)strlen(line));
+        return;
+    }
+    ellw = piece_width(dc, "...", 3);
+    for (p = line; *p; p += UNIT(p)) {
+        int uw = piece_width(dc, p, UNIT(p));
+        if (x + uw > maxw - ellw) break;
+        x += uw;
+    }
+    x = piece_draw(dc, r->left, y, lh, th, line, (int)(p - line));
+    piece_draw(dc, r->left + x, y, lh, th, "...", 3);
+}
+
+/* text_at que entende emojis; sem emojis usa o DrawText de sempre. */
+static void rich_at(HDC dc, HFONT font, COLORREF color, RECT *r, const char *text, UINT flags)
+{
+    HFONT old;
+    if (!has_emoji(text)) {
+        text_at(dc, font, color, r, text, flags);
+        return;
+    }
+    old = (HFONT)SelectObject(dc, font);
+    SetTextColor(dc, color);
+    SetBkMode(dc, TRANSPARENT);
+    if (flags & DT_WORDBREAK) rich_wrap(dc, text, r->left, r->top, r->right - r->left, 1, NULL);
+    else rich_line(dc, text, r);
+    SelectObject(dc, old);
+}
+
+/* Copia trocando os emojis por :nome: (area de transferencia, dica da bandeja). */
+static char *emoji_to_names(const char *text)
+{
+    const char *p;
+    char *out, *q;
+    int size = 1, n;
+    for (p = text; *p; p++) size += emoji_at(p) >= 0 ? 24 : 1;
+    out = (char *)malloc(size);
+    if (!out) return NULL;
+    for (p = text, q = out; *p;) {
+        n = emoji_at(p);
+        if (n < 0) {
+            *q++ = *p++;
+            continue;
+        }
+        q += sprintf(q, ":%s:", n < EMOJI_N ? EMOJI_NAME[n] : "emoji");
+        p += 3;
+    }
+    *q = '\0';
+    return out;
+}
+
+/* ------------------------------------------------------------------ escolha de emoji */
+
+#define PICK_ROWS ((EMOJI_N + PICK_COLS - 1) / PICK_COLS)
+#define PICK_BAR  22
+
+static void paint_picker(HWND hwnd)
+{
+    PAINTSTRUCT ps;
+    HDC dc = BeginPaint(hwnd, &ps);
+    RECT r;
+    int i, x, y;
+    char name[48];
+    GetClientRect(hwnd, &r);
+    fill_rect(dc, 0, 0, r.right, r.bottom, C_WHITE);
+    for (i = 0; i < EMOJI_N; i++) {
+        x = (i % PICK_COLS) * PICK_CELL;
+        y = (i / PICK_COLS) * PICK_CELL;
+        if (i == g_pick_hot) round_box(dc, x + 1, y + 1, x + PICK_CELL - 1, y + PICK_CELL - 1, 6, RGB(0xDD, 0xEB, 0xF6), RGB(0xA9, 0xCB, 0xE6));
+        draw_emoji(dc, x + (PICK_CELL - EMOJI_SIZE) / 2, y + (PICK_CELL - EMOJI_SIZE) / 2, i);
+    }
+    y = PICK_ROWS * PICK_CELL;
+    fill_rect(dc, 0, y, r.right, r.bottom, GetSysColor(COLOR_BTNFACE));
+    fill_rect(dc, 0, y, r.right, y + 1, GetSysColor(COLOR_BTNSHADOW));
+    if (g_pick_hot >= 0) sprintf(name, ":%s:", EMOJI_NAME[g_pick_hot]);
+    else strcpy(name, "Escolha um emoji (Esc fecha)");
+    SetRect(&r, 8, y + 1, r.right - 8, r.bottom);
+    text_at(dc, g_font, GetSysColor(COLOR_BTNTEXT), &r, name, DT_SINGLELINE | DT_VCENTER);
+    EndPaint(hwnd, &ps);
+}
+
+static int picker_hit(int x, int y)
+{
+    int i;
+    if (x < 0 || y < 0 || x >= PICK_COLS * PICK_CELL || y >= PICK_ROWS * PICK_CELL) return -1;
+    i = (y / PICK_CELL) * PICK_COLS + x / PICK_CELL;
+    return i < EMOJI_N ? i : -1;
+}
+
+static LRESULT CALLBACK picker_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    switch (msg) {
+    case WM_PAINT:
+        paint_picker(hwnd);
+        return 0;
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_MOUSEMOVE: {
+        int hot = picker_hit((short)LOWORD(lp), (short)HIWORD(lp));
+        if (hot != g_pick_hot) {
+            g_pick_hot = hot;
+            InvalidateRect(hwnd, NULL, FALSE);
+        }
+        return 0;
+    }
+    case WM_LBUTTONUP: {
+        int i = picker_hit((short)LOWORD(lp), (short)HIWORD(lp));
+        if (i >= 0) {
+            char code[48];
+            sprintf(code, ":%s:", EMOJI_NAME[i]);
+            ShowWindow(hwnd, SW_HIDE);
+            SendMessage(g_input, EM_REPLACESEL, TRUE, (LPARAM)code);
+            SetFocus(g_input);
+        }
+        return 0;
+    }
+    case WM_KEYDOWN:
+        if (wp == VK_ESCAPE) {
+            ShowWindow(hwnd, SW_HIDE);
+            SetFocus(g_input);
+        }
+        return 0;
+    case WM_ACTIVATE:
+        if (LOWORD(wp) == WA_INACTIVE) ShowWindow(hwnd, SW_HIDE);
+        return 0;
+    }
+    return DefWindowProc(hwnd, msg, wp, lp);
+}
+
+static void toggle_picker(void)
+{
+    RECT b, rc;
+    int w, h;
+    if (IsWindowVisible(g_picker)) {
+        ShowWindow(g_picker, SW_HIDE);
+        return;
+    }
+    SetRect(&rc, 0, 0, PICK_COLS * PICK_CELL, PICK_ROWS * PICK_CELL + PICK_BAR);
+    AdjustWindowRectEx(&rc, WS_POPUP | WS_BORDER, FALSE, WS_EX_TOOLWINDOW);
+    w = rc.right - rc.left;
+    h = rc.bottom - rc.top;
+    GetWindowRect(g_emoji_btn, &b);
+    g_pick_hot = -1;
+    SetWindowPos(g_picker, HWND_TOP, b.right - w, b.top - h - 4 > 0 ? b.top - h - 4 : 0, w, h, SWP_SHOWWINDOW);
+    SetFocus(g_picker);
+}
+
+static void draw_emoji_button(const DRAWITEMSTRUCT *di)
+{
+    RECT r = di->rcItem;
+    int down = (di->itemState & ODS_SELECTED) != 0;
+    fill_rect(di->hDC, r.left, r.top, r.right, r.bottom, C_WHITE);
+    if (down) round_box(di->hDC, r.left, r.top, r.right, r.bottom, 10, RGB(0xDD, 0xEB, 0xF6), RGB(0xA9, 0xCB, 0xE6));
+    draw_emoji(di->hDC, (r.left + r.right - EMOJI_SIZE) / 2 + down, (r.top + r.bottom - EMOJI_SIZE) / 2 + down, 0);
+}
+
 static void draw_avatar(HDC dc, int x, int y, int size, const char *seed, const char *name)
 {
     char ini[4];
@@ -330,7 +691,7 @@ static char *http(const char *method, const char *path, const char *body, int ti
 /* Monta "/rota?k=CHAVE&..." */
 static void make_path(char *out, const char *route, const char *extra)
 {
-    sprintf(out, "/%s?k=%s%s%s", route, g_key, extra && *extra ? "&" : "", extra ? extra : "");
+    sprintf(out, "/%s?k=%s&e=1%s%s", route, g_key, extra && *extra ? "&" : "", extra ? extra : "");
 }
 
 /* ------------------------------------------------------------------ bandeja */
@@ -401,7 +762,10 @@ static void layout_chat(void)
         CHATMSG *m = &g_msgs[i];
         SetRect(&r, 0, 0, maxw - 20, 0);
         SelectObject(dc, g_font);
-        DrawText(dc, m->text[0] ? m->text : " ", -1, &r, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX | DT_EXPANDTABS);
+        if (has_emoji(m->text))
+            r.bottom = rich_wrap(dc, m->text, 0, 0, maxw - 20, 0, (int *)&r.right);
+        else
+            DrawText(dc, m->text[0] ? m->text : " ", -1, &r, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX | DT_EXPANDTABS);
         w = r.right + 20;
         m->h = r.bottom + 26;           /* margens + linha da hora */
         if (show_sender(m)) {
@@ -409,6 +773,7 @@ static void layout_chat(void)
             SetRect(&n, 0, 0, maxw, 0);
             SelectObject(dc, g_bold);
             DrawText(dc, m->sender, -1, &n, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+            if (has_emoji(m->sender)) n.right = piece_width(dc, m->sender, (int)strlen(m->sender));
             if (n.right + 20 > w) w = n.right + 20;
             m->h += 16;
         }
@@ -456,11 +821,11 @@ static void paint_bubble(HDC dc, const CHATMSG *m, int top)
     round_box(dc, left, top, left + m->w, top + m->h, 14, fill, m->out ? RGB(0xD3, 0xEC, 0xBD) : RGB(0xC9, 0xD5, 0xDE));
     if (show_sender(m)) {
         SetRect(&r, left + 10, y, left + m->w - 10, y + 16);
-        text_at(dc, g_bold, g_palette[hash_text(m->sender) % 8], &r, m->sender, DT_SINGLELINE | DT_END_ELLIPSIS);
+        rich_at(dc, g_bold, g_palette[hash_text(m->sender) % 8], &r, m->sender, DT_SINGLELINE | DT_END_ELLIPSIS);
         y += 16;
     }
     SetRect(&r, left + 10, y, left + m->w - 10, top + m->h - 16);
-    text_at(dc, g_font, C_TEXT, &r, m->text, DT_WORDBREAK | DT_EXPANDTABS);
+    rich_at(dc, g_font, C_TEXT, &r, m->text, DT_WORDBREAK | DT_EXPANDTABS);
     SetRect(&r, left + 10, top + m->h - 17, left + m->w - 9, top + m->h - 3);
     text_at(dc, g_small, m->out ? C_TIME_OUT : C_TIME_IN, &r, m->when, DT_RIGHT | DT_SINGLELINE);
 }
@@ -511,11 +876,15 @@ static int msg_at(int y)
     return -1;
 }
 
-static void copy_text(const char *text)
+static void copy_text(const char *raw)
 {
     HGLOBAL mem;
-    char *p;
-    if (!OpenClipboard(g_main)) return;
+    char *p, *text = emoji_to_names(raw);
+    if (!text) return;
+    if (!OpenClipboard(g_main)) {
+        free(text);
+        return;
+    }
     EmptyClipboard();
     mem = GlobalAlloc(GMEM_MOVEABLE | GMEM_DDESHARE, strlen(text) + 1);
     if (mem) {
@@ -525,6 +894,7 @@ static void copy_text(const char *text)
         SetClipboardData(CF_TEXT, mem);
     }
     CloseClipboard();
+    free(text);
     set_status("Mensagem copiada para a \xe1rea de transfer\xeancia.");
 }
 
@@ -619,7 +989,7 @@ static void draw_dialog(const DRAWITEMSTRUCT *di)
     text_at(dc, g_small, sub, &t, d->when, DT_RIGHT | DT_SINGLELINE);
     /* nome */
     SetRect(&t, r.left + 52, r.top + 6, r.right - 46, r.top + 24);
-    text_at(dc, g_bold, fg, &t, d->title, DT_SINGLELINE | DT_END_ELLIPSIS);
+    rich_at(dc, g_bold, fg, &t, d->title, DT_SINGLELINE | DT_END_ELLIPSIS);
     /* contador de nao lidas */
     if (d->unread > 0) {
         SIZE sz;
@@ -637,7 +1007,7 @@ static void draw_dialog(const DRAWITEMSTRUCT *di)
     }
     /* previa */
     SetRect(&t, r.left + 52, r.top + 27, r.right - 8 - badge_w, r.top + 44);
-    text_at(dc, g_font, sub, &t, d->preview, DT_SINGLELINE | DT_END_ELLIPSIS);
+    rich_at(dc, g_font, sub, &t, d->preview, DT_SINGLELINE | DT_END_ELLIPSIS);
     if (!sel) {
         fill_rect(dc, r.left + 52, r.bottom - 1, r.right, r.bottom, C_LINE);
     }
@@ -753,7 +1123,7 @@ static void load_messages(void)
     if (idx >= 0) g_dialogs[idx].unread = 0;
     sprintf(g_subtitle, "%d mensage%s", g_nmsgs, g_nmsgs == 1 ? "m" : "ns");
     invalidate_header();
-    set_status("Enter envia, Shift+Enter quebra a linha. Duplo clique num bal\xe3o copia a mensagem.");
+    set_status("Enter envia, Shift+Enter quebra a linha. O sorriso escolhe um emoji. Duplo clique copia.");
     fill_list();
     layout_chat();
     scroll_to_bottom();
@@ -842,14 +1212,23 @@ static void on_event(char *line)
     } else {
         if (!out) g_dialogs[idx].unread++;
         copyz(g_dialogs[idx].preview, f[6], sizeof(g_dialogs[idx].preview));
+        {
+            char *p;
+            for (p = g_dialogs[idx].preview; *p; p++) if (*p == '\x1f') *p = ' ';
+        }
         fill_list();
     }
     if (strcmp(f[1], g_cur) == 0) load_messages();
     if (out || muted) return;
     g_new++;
     update_title();
-    _snprintf(tip, sizeof(tip) - 1, "%s: %s", f[5][0] ? f[5] : f[4], f[6]);
-    tip[sizeof(tip) - 1] = '\0';
+    {
+        char *who = emoji_to_names(f[5][0] ? f[5] : f[4]), *what = emoji_to_names(f[6]);
+        _snprintf(tip, sizeof(tip) - 1, "%s: %s", who ? who : "", what ? what : "");
+        tip[sizeof(tip) - 1] = '\0';
+        if (who) free(who);
+        if (what) free(what);
+    }
     tray_update(tip, 1);
     if (!foreground) {
         FlashWindow(g_main, TRUE);
@@ -874,7 +1253,8 @@ static void layout(int w, int h)
     int right = w - LEFT_W - 1;
     MoveWindow(g_list, 0, HEAD_H, LEFT_W, h - HEAD_H - STATUS_H, TRUE);
     MoveWindow(g_chat, LEFT_W + 1, HEAD_H, right, h - HEAD_H - INPUT_H - STATUS_H, TRUE);
-    MoveWindow(g_input, LEFT_W + 12, h - STATUS_H - INPUT_H + 10, right - 120, INPUT_H - 20, TRUE);
+    MoveWindow(g_input, LEFT_W + 12, h - STATUS_H - INPUT_H + 10, right - 154, INPUT_H - 20, TRUE);
+    MoveWindow(g_emoji_btn, w - 134, h - STATUS_H - INPUT_H + 11, 32, INPUT_H - 22, TRUE);
     MoveWindow(g_send, w - 98, h - STATUS_H - INPUT_H + 11, 86, INPUT_H - 22, TRUE);
 }
 
@@ -892,6 +1272,13 @@ static void paint_main(HWND hwnd)
     text_at(dc, g_big, C_WHITE, &t, "Telegram 98", DT_SINGLELINE);
     if (g_online) sprintf(line, "conectado como %.40s", g_me);
     else strcpy(line, "conectando...");
+    if (has_emoji(line)) {
+        char *plain = emoji_to_names(line);
+        if (plain) {
+            copyz(line, plain, sizeof(line));
+            free(plain);
+        }
+    }
     SetRect(&t, 42, 24, LEFT_W - 8, 40);
     text_at(dc, g_small, RGB(0xD5, 0xE4, 0xF0), &t, line, DT_SINGLELINE | DT_END_ELLIPSIS);
     /* cabecalho da direita: conversa aberta */
@@ -901,7 +1288,7 @@ static void paint_main(HWND hwnd)
     if (g_cur[0]) {
         draw_avatar(dc, LEFT_W + 12, 6, 32, g_cur, g_cur_title);
         SetRect(&t, LEFT_W + 54, 6, r.right - 10, 24);
-        text_at(dc, g_bold, C_TEXT, &t, g_cur_title, DT_SINGLELINE | DT_END_ELLIPSIS);
+        rich_at(dc, g_bold, C_TEXT, &t, g_cur_title, DT_SINGLELINE | DT_END_ELLIPSIS);
         SetRect(&t, LEFT_W + 54, 24, r.right - 10, 40);
         text_at(dc, g_small, C_GRAY, &t, g_subtitle, DT_SINGLELINE);
     } else {
@@ -976,6 +1363,9 @@ static LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         g_chat = child("TG98Chat", "", WS_VSCROLL | WS_TABSTOP, 0, IDC_CHAT);
         g_input = child("EDIT", "", WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | WS_TABSTOP | WS_BORDER, 0, IDC_INPUT);
         g_send = child("BUTTON", "Enviar", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_SEND);
+        g_emoji_btn = child("BUTTON", "Emoji", BS_OWNERDRAW, 0, IDC_EMOJI);
+        g_picker = CreateWindowEx(WS_EX_TOOLWINDOW, "TG98Emoji", "Emoji", WS_POPUP | WS_BORDER, 0, 0, 10, 10,
+                                  hwnd, NULL, g_inst, NULL);
         SendMessage(g_input, EM_LIMITTEXT, 4000, 0);
         g_input_proc = (WNDPROC)SetWindowLong(g_input, GWL_WNDPROC, (LONG)input_proc);
         AppendMenu(menu, MF_STRING, IDM_REFRESH, "&Atualizar\tF5");
@@ -997,6 +1387,7 @@ static LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         DRAWITEMSTRUCT *di = (DRAWITEMSTRUCT *)lp;
         if (di->CtlID == IDC_LIST) draw_dialog(di);
         else if (di->CtlID == IDC_SEND) draw_send_button(di);
+        else if (di->CtlID == IDC_EMOJI) draw_emoji_button(di);
         return TRUE;
     }
     case WM_CTLCOLORLISTBOX:
@@ -1034,6 +1425,9 @@ static LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case IDC_SEND:
             send_message();
             return 0;
+        case IDC_EMOJI:
+            toggle_picker();
+            return 0;
         case IDM_REFRESH:
             load_dialogs();
             load_messages();
@@ -1061,7 +1455,10 @@ static LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                        "que fala com o Telegram pela sua conta.\n\n"
                        "Enter envia, Shift+Enter quebra a linha.\n"
                        "Duplo clique num bal\xe3o copia a mensagem.\n"
-                       "Minimizar deixa o TG98 s\xf3 na bandeja.\n\n\xa9 Copyright Eliel9012 2026", APP_TITLE, MB_ICONINFORMATION);
+                       "Minimizar deixa o TG98 s\xf3 na bandeja.\n"
+                       "O bot\xe3o do sorriso escolhe um emoji (vai como :nome:).\n\n"
+                       "Emojis: Twemoji (CC-BY 4.0), github.com/jdecked/twemoji\n\n"
+                       "\xa9 Copyright Eliel9012 2026", APP_TITLE, MB_ICONINFORMATION);
             return 0;
         case IDM_EXIT:
             DestroyWindow(hwnd);
@@ -1164,6 +1561,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
         return 1;
     }
     make_fonts();
+    load_emoji();
     g_white_brush = CreateSolidBrush(C_WHITE);
     g_chat_brush = CreateSolidBrush(C_CHAT_BG);
     g_icon = (HICON)LoadImage(inst, MAKEINTRESOURCE(IDI_TG98), IMAGE_ICON, 32, 32, 0);
@@ -1177,6 +1575,13 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     wc.hInstance = inst;
     wc.hCursor = LoadCursor(NULL, IDC_ARROW);
     wc.lpszClassName = "TG98Chat";
+    RegisterClass(&wc);
+
+    memset(&wc, 0, sizeof(wc));
+    wc.lpfnWndProc = picker_proc;
+    wc.hInstance = inst;
+    wc.hCursor = LoadCursor(NULL, IDC_ARROW);
+    wc.lpszClassName = "TG98Emoji";
     RegisterClass(&wc);
 
     memset(&wc, 0, sizeof(wc));

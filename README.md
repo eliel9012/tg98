@@ -8,7 +8,7 @@
 
 ## English
 
-TG98 is a native Telegram client for Windows 95/98/ME. It is about 47 KB, written in C89 against plain Win32 and Winsock 1.1, with no DirectX, no .NET and no extra DLLs.
+TG98 is a native Telegram client for Windows 95/98/ME. It is about 122 KB (most of it the emoji images), written in C89 against plain Win32 and Winsock 1.1, with no DirectX, no .NET and no extra DLLs.
 
 Windows 98 can't speak MTProto or modern TLS, so a small **gateway** does that part. It runs on any Linux box (a Raspberry Pi works fine), logs in to *your* Telegram account with [Telethon](https://github.com/LonamiWebs/Telethon) and offers TG98 a tiny HTTP/1.0 text protocol on the local network.
 
@@ -24,14 +24,19 @@ Windows 98 (TG98.EXE) --HTTP/1.0, cp1252--> gateway.py (Linux) --MTProto--> Tele
 - New messages arrive by long-poll: the window flashes, the tray icon changes and the PC beeps
 - Enter sends, Shift+Enter adds a line break, double-click a bubble to copy it, F5 refreshes
 - Minimize to tray; only one instance runs at a time
-- Accented text is handled in Windows-1252; emoji become text such as `:-D`
+- Accented text is handled in Windows-1252
+- Color emoji: 233 common ones (Twemoji, 16×16) are drawn in messages, previews and names, and a smiley button opens an emoji picker. Picked emoji go out as `:name:` and the gateway turns them back into real emoji. Others become text, such as `:-D`
 - Uses MS Sans Serif, the Windows 9x system font, so it looks at home on 98
 
 ### Screenshots
 
-| Start | Private chat |
+| Start | Emoji picker |
 |---|---|
-| ![Start](docs/screenshots/start.png) | ![Private chat](docs/screenshots/private-chat.png) |
+| ![Start](docs/screenshots/start.png) | ![Emoji picker](docs/screenshots/emoji-picker.png) |
+
+| Private chat | |
+|---|---|
+| ![Private chat](docs/screenshots/private-chat.png) | |
 
 | About box | Built with Open Watcom v2 (0 warnings) |
 |---|---|
@@ -56,7 +61,7 @@ The gateway listens on port 9870 and every request must carry the key. Keep it o
 
 **2. Windows 98**
 
-Download `TG98-1.1.zip` from [Releases](../../releases). Put `TG98.EXE` and `TG98.INI` in a folder, then set `host=` (the gateway's IP) and `key=` (the same KEY) in `TG98.INI`. Open `TG98.EXE`.
+Download `TG98-1.2.zip` from [Releases](../../releases). Put `TG98.EXE` and `TG98.INI` in a folder, then set `host=` (the gateway's IP) and `key=` (the same KEY) in `TG98.INI`. Open `TG98.EXE`.
 
 ### Building
 
@@ -64,6 +69,8 @@ Download `TG98-1.1.zip` from [Releases](../../releases). Put `TG98.EXE` and `TG9
 - **On Linux:** `WATCOM=/path/to/open-watcom-v2 client/build.sh`
 
 Uppercase `.C` is treated as C++ by both GCC and Watcom, so the scripts force C with `-x c` and `-cc`.
+
+The emoji list is `gateway/emoji.txt`; its line order is the emoji number, so only add new ones at the end. After changing it, run `python3 client/mkemoji.py /folder/with/twemoji/72x72` (Pillow needed) to rebuild `EMOJI.BMP`, `EMOJIM.BMP` and `EMOJI.H`, and copy the new `emoji.txt` next to `gateway.py`.
 
 ### Protocol
 
@@ -77,17 +84,23 @@ Plain text in Windows-1252, one item per line, fields separated by TAB. The firs
 | `POST /send?k=KEY&chat=ID` (body = text) | `OK  msg_id` |
 | `GET /poll?k=KEY&since=SEQ&wait=25` | `OK  seq`, then `seq  chat_id  outgoing  muted  title  sender  text` |
 
+With `&e=1` (TG98 1.2 sends it), each emoji listed in `emoji.txt` arrives as `0x1E` plus two characters, `'0' + n / 64` and `'0' + n % 64`, where `n` is its line in the file. Without it, emoji become text, so TG98 1.0 and 1.1 keep working. In `/send`, `:name:` becomes the emoji.
+
 ### Privacy and security
 
 The gateway holds a full login session for your Telegram account (`tg98.session`), so protect that file the way you would a password. Traffic between Windows 98 and the gateway is unencrypted HTTP; use it only on a network you trust.
 
 TG98 is not affiliated with Telegram.
 
+### Credits
+
+Emoji images: [Twemoji](https://github.com/jdecked/twemoji) by Twitter, Inc. and other contributors, licensed under [CC-BY 4.0](https://creativecommons.org/licenses/by/4.0/). They were scaled down to 16×16 for `client/EMOJI.BMP`.
+
 ---
 
 ## Português
 
-O TG98 é um cliente de Telegram nativo para Windows 95/98/ME. Tem uns 47 KB e é escrito em C89 com Win32 puro e Winsock 1.1, sem DirectX, sem .NET e sem DLLs extras.
+O TG98 é um cliente de Telegram nativo para Windows 95/98/ME. Tem uns 122 KB (a maior parte são as imagens dos emojis) e é escrito em C89 com Win32 puro e Winsock 1.1, sem DirectX, sem .NET e sem DLLs extras.
 
 O Windows 98 não fala MTProto nem TLS moderno, então uma pequena **ponte** (gateway) faz essa parte. Ela roda em qualquer Linux (um Raspberry Pi serve), entra na *sua* conta do Telegram com o [Telethon](https://github.com/LonamiWebs/Telethon) e oferece ao TG98 um protocolo HTTP/1.0 de texto na rede local.
 
@@ -103,14 +116,19 @@ Windows 98 (TG98.EXE) --HTTP/1.0, cp1252--> gateway.py (Linux) --MTProto--> Tele
 - Mensagens novas chegam por long-poll: a janela pisca, o ícone da bandeja muda e o PC apita
 - Enter envia, Shift+Enter quebra a linha, duplo clique num balão copia a mensagem, F5 atualiza
 - Minimizar deixa o TG98 só na bandeja; só abre uma cópia por vez
-- Acentos funcionam em Windows-1252; emojis viram texto, como `:-D`
+- Acentos funcionam em Windows-1252
+- Emojis coloridos: 233 dos mais usados (Twemoji, 16×16) aparecem nas mensagens, prévias e nomes, e o botão do sorriso abre uma tabela de emojis. O escolhido vai como `:nome:` e a ponte o transforma no emoji de verdade. Os outros viram texto, como `:-D`
 - Usa a MS Sans Serif, a fonte de sistema do Windows 9x, para combinar com o 98
 
 ### Imagens
 
-| Início | Conversa |
+| Início | Tabela de emojis |
 |---|---|
-| ![Início](docs/screenshots/start.png) | ![Conversa](docs/screenshots/private-chat.png) |
+| ![Início](docs/screenshots/start.png) | ![Tabela de emojis](docs/screenshots/emoji-picker.png) |
+
+| Conversa | |
+|---|---|
+| ![Conversa](docs/screenshots/private-chat.png) | |
 
 | Sobre | Compilado com o Open Watcom v2 (0 avisos) |
 |---|---|
@@ -135,7 +153,7 @@ A ponte escuta na porta 9870 e todo pedido precisa da chave. Deixe-a só na rede
 
 **2. Windows 98**
 
-Baixe o `TG98-1.1.zip` em [Releases](../../releases). Ponha o `TG98.EXE` e o `TG98.INI` numa pasta e preencha `host=` (IP da ponte) e `key=` (a mesma KEY) no `TG98.INI`. Abra o `TG98.EXE`.
+Baixe o `TG98-1.2.zip` em [Releases](../../releases). Ponha o `TG98.EXE` e o `TG98.INI` numa pasta e preencha `host=` (IP da ponte) e `key=` (a mesma KEY) no `TG98.INI`. Abra o `TG98.EXE`.
 
 ### Compilar
 
@@ -144,12 +162,20 @@ Baixe o `TG98-1.1.zip` em [Releases](../../releases). Ponha o `TG98.EXE` e o `TG
 
 O GCC e o Watcom tratam `.C` maiúsculo como C++, por isso os scripts forçam C com `-x c` e `-cc`.
 
+A lista de emojis é o `gateway/emoji.txt`; a ordem das linhas é o número do emoji, então só acrescente no fim. Depois de mudar, rode `python3 client/mkemoji.py /pasta/com/twemoji/72x72` (precisa do Pillow) para refazer `EMOJI.BMP`, `EMOJIM.BMP` e `EMOJI.H`, e copie o `emoji.txt` novo para junto do `gateway.py`.
+
 ### Protocolo
 
 Texto puro em Windows-1252, uma linha por item, campos separados por TAB. A primeira linha é `OK...` ou `ERRO<TAB>motivo`, e as quebras de linha dentro de uma mensagem vêm como `0x1F`. As rotas estão na tabela da seção em inglês.
+
+Com `&e=1` (o TG98 1.2 manda), cada emoji do `emoji.txt` vem como `0x1E` mais dois caracteres, `'0' + n / 64` e `'0' + n % 64`, onde `n` é a linha dele no arquivo. Sem isso os emojis viram texto, então o TG98 1.0 e 1.1 continuam funcionando. No `/send`, `:nome:` vira o emoji.
 
 ### Privacidade e segurança
 
 A ponte guarda uma sessão completa da sua conta do Telegram (`tg98.session`), então proteja esse arquivo como uma senha. O tráfego entre o 98 e a ponte é HTTP sem criptografia; use só numa rede de confiança.
 
 O TG98 não tem ligação com o Telegram.
+
+### Créditos
+
+Imagens dos emojis: [Twemoji](https://github.com/jdecked/twemoji), do Twitter, Inc. e outros colaboradores, sob a licença [CC-BY 4.0](https://creativecommons.org/licenses/by/4.0/). Foram reduzidas para 16×16 no `client/EMOJI.BMP`.

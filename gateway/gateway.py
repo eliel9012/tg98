@@ -10,6 +10,10 @@ Texto em windows-1252, uma linha por item, campos separados por TAB. A primeira 
   GET  /messages?k=KEY&chat=ID&n=40&read=1  msg_id  hora  saida  remetente  texto
   POST /send?k=KEY&chat=ID   corpo=texto    OK  msg_id
   GET  /poll?k=KEY&since=SEQ&wait=25        OK  seq   e depois: seq  chat_id  saida  silencioso  titulo  remetente  texto
+
+Com &e=1 em qualquer rota, os emojis de emoji.txt vêm como 0x1E + 2 caracteres (0x30 + n // 64, 0x30 + n % 64),
+onde n é a linha do emoji no arquivo; o TG98 1.2 desenha a imagem. Sem e=1 eles viram texto, como ":D".
+No envio, :nome: (os nomes de emoji.txt, como :joinha:) vira o emoji.
 """
 import asyncio
 import collections
@@ -17,6 +21,7 @@ import datetime
 import hmac
 import logging
 import os
+import re
 import sys
 import time
 import unicodedata
@@ -39,7 +44,30 @@ EMOJI = {
     "\U0001F60E": "B)", "\U0001F634": "(zzz)", "\U0001F680": "(foguete)", "\U0001F4F7": "(foto)",
     "\U0001F5A5": "(PC)", "\U0001F4A4": "(zzz)", "\U0001F916": "(robo)", "\U0001F50C": "(tomada)",
 }
-SKIP = {"️", "︎", "‍"}
+SKIP = {"\ufe0f", "\ufe0e"}
+ZWJ = "\u200d"
+
+
+def load_emoji():
+    """emoji.txt: emoji<TAB>nome. A posição no arquivo é o número do emoji no TG98."""
+    codes, names = {}, {}
+    try:
+        lines = open(os.path.join(HERE, "emoji.txt"), encoding="utf-8").read().splitlines()
+    except OSError:
+        return codes, names
+    for line in lines:
+        if line.startswith("#") or "\t" not in line:
+            continue
+        emoji, name = line.split("\t", 1)
+        n = len(codes)
+        codes[emoji] = "\x1e" + chr(0x30 + n // 64) + chr(0x30 + n % 64)
+        # ❤, ☀, ✌...: sem o seletor U+FE0F o Telegram mostra o símbolo de texto, não o emoji
+        names[name] = emoji + "\ufe0f" if len(emoji) == 1 and ord(emoji) < 0x1F000 else emoji
+    return codes, names
+
+
+EMOJI_CODE, EMOJI_NAME = load_emoji()
+SHORTCODE = re.compile(r":([a-z0-9]+):")
 
 
 def load_env():
@@ -51,12 +79,26 @@ def load_env():
     return values
 
 
-def to98(text):
+def to98(text, emoji=False):
     """Texto moderno -> windows-1252, sem TAB e com 0x1F no lugar das quebras de linha."""
     out = []
-    for char in (text or "").replace("\r\n", "\n"):
-        if char in SKIP or 0x1F3FB <= ord(char) <= 0x1F3FF:
+    chars = [c for c in (text or "").replace("\r\n", "\n") if c not in SKIP and not 0x1F3FB <= ord(c) <= 0x1F3FF]
+    i = 0
+    while i < len(chars):
+        char = chars[i]
+        i += 1
+        if char == ZWJ:
+            i += 1          # 🤦‍♂: fica só o primeiro emoji da sequência
             continue
+        if emoji:
+            pair = char + chars[i] if i < len(chars) else ""
+            if pair in EMOJI_CODE:      # bandeiras: duas letras regionais
+                out.append(EMOJI_CODE[pair])
+                i += 1
+                continue
+            if char in EMOJI_CODE:
+                out.append(EMOJI_CODE[char])
+                continue
         if char == "\n":
             out.append("\x1f")
         elif char == "\t":
@@ -71,6 +113,12 @@ def to98(text):
                 plain = unicodedata.normalize("NFKD", char).encode("cp1252", "ignore").decode("cp1252")
                 out.append(plain or ("*" if ord(char) > 0x2000 else "?"))
     return "".join(out).replace("\x00", "")
+
+
+def from98(text):
+    """Texto do 98 -> Unicode, com :nome: virando emoji."""
+    text = text.replace("\r\n", "\n").replace("\x1f", "\n").strip()
+    return SHORTCODE.sub(lambda m: EMOJI_NAME.get(m.group(1), m.group(0)), text)
 
 
 def hour(date):
@@ -207,7 +255,7 @@ class Gateway:
                 await self.client.send_read_acknowledge(entity, max_id=messages[0].id)
             return 200, lines
         if path == "/send" and method == "POST":
-            text = body.decode("cp1252", "replace").replace("\r\n", "\n").replace("\x1f", "\n").strip()
+            text = from98(body.decode("cp1252", "replace"))
             if not text:
                 return 400, [["ERRO", "mensagem vazia"]]
             sent = await self.client.send_message(await self.entity(get("chat")), text[:4000])
@@ -232,6 +280,7 @@ class Gateway:
 
     async def handle(self, reader, writer):
         status, lines = 500, [["ERRO", "falha interna"]]
+        emoji = False
         peer = writer.get_extra_info("peername")
         try:
             head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 15)
@@ -246,13 +295,14 @@ class Gateway:
             body = await asyncio.wait_for(reader.readexactly(length), 15) if length else b""
             url = urllib.parse.urlsplit(target)
             query = urllib.parse.parse_qs(url.query)
+            emoji = query.get("e", ["0"])[0] == "1"
             status, lines = await self.route(method.upper(), url.path, query, body)
         except (asyncio.IncompleteReadError, asyncio.TimeoutError, asyncio.LimitOverrunError, ValueError) as error:
             status, lines = 400, [["ERRO", f"pedido invalido ({type(error).__name__})"]]
         except Exception as error:  # noqa: BLE001 - devolve o erro ao 98 em vez de derrubar
             log.exception("erro atendendo %s", peer)
             status, lines = 500, [["ERRO", f"{type(error).__name__}: {error}"[:200]]]
-        payload = "".join("\t".join(to98(field) for field in line) + "\r\n" for line in lines).encode("cp1252", "replace")
+        payload = "".join("\t".join(to98(field, emoji) for field in line) + "\r\n" for line in lines).encode("cp1252", "replace")
         reason = {200: "OK", 400: "Bad Request", 403: "Forbidden", 404: "Not Found"}.get(status, "Error")
         writer.write((f"HTTP/1.0 {status} {reason}\r\nContent-Type: text/plain; charset=windows-1252\r\n"
                       f"Content-Length: {len(payload)}\r\nConnection: close\r\n\r\n").encode() + payload)
@@ -269,7 +319,7 @@ async def main():
         log.error("Falta API_ID/API_HASH. Rode: ~/tg98/.venv/bin/python ~/tg98/login.py")
         sys.exit(3)
     client = TelegramClient(os.path.join(HERE, "tg98"), int(env["API_ID"]), env["API_HASH"],
-                            device_model="Windows 98 (TG98)", system_version="Windows 98 SE", app_version="TG98 1.0")
+                            device_model="Windows 98 (TG98)", system_version="Windows 98 SE", app_version="TG98 1.2")
     await client.connect()
     if not await client.is_user_authorized():
         log.error("Sem login. Rode: ~/tg98/.venv/bin/python ~/tg98/login.py")

@@ -1,0 +1,12 @@
+#!/usr/sbin/nft -f
+# Allow the gateway port only from localhost and the Windows 98 machine (edit the address).
+table inet tg98
+delete table inet tg98
+table inet tg98 {
+	chain input {
+		type filter hook input priority 0; policy accept;
+		tcp dport 9870 iif lo accept
+		tcp dport 9870 ip saddr 192.168.1.98 accept
+		tcp dport 9870 drop
+	}
+}

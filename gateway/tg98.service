@@ -1,0 +1,18 @@
+# systemd unit for the TG98 gateway. Adjust User and paths to your install.
+[Unit]
+Description=Telegram 98 gateway (TG98.EXE <-> Telegram)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=pi
+WorkingDirectory=/home/pi/tg98
+# Optional firewall: only the Windows 98 machine (or its router) may connect.
+# ExecStartPre=+/usr/sbin/nft -f /home/pi/tg98/firewall.nft
+ExecStart=/home/pi/tg98/.venv/bin/python /home/pi/tg98/gateway.py
+Restart=on-failure
+# exit code 3 = not logged in yet (run login.py)
+RestartPreventExitStatus=3
+
+[Install]
+WantedBy=multi-user.target

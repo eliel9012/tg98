@@ -1,0 +1,1208 @@
+/*
+ * TG98 - Telegram para Windows 98.
+ * Fala HTTP simples com a ponte gateway.py, que conversa com o Telegram.
+ * C89 + Win32 ANSI + GDI + Winsock 1.1. Compila no Open Watcom (wcl386 -cc)
+ * e no GCC 3.4 do Dev-C++ (gcc -x c).
+ *
+ * Configuracao em TG98.INI, ao lado do EXE:
+ *   [tg98]
+ *   host=192.168.1.10
+ *   port=9870
+ *   key=...
+ */
+#include <windows.h>
+#include <winsock.h>
+#include <shellapi.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define APP_TITLE   "TG98"
+#define APP_VERSION "1.1"
+#define WM_TG_EVENT (WM_APP + 1)
+#define WM_TG_STATE (WM_APP + 2)
+#define WM_TG_TRAY  (WM_APP + 3)
+#ifndef WM_MOUSEWHEEL
+#define WM_MOUSEWHEEL 0x020A
+#endif
+
+#define IDI_TG98    1
+#define IDC_LIST    101
+#define IDC_CHAT    102
+#define IDC_INPUT   103
+#define IDC_SEND    104
+#define IDM_REFRESH 201
+#define IDM_ABOUT   202
+#define IDM_EXIT    203
+#define IDM_COPY    204
+
+#define MAX_DIALOGS 100
+#define MAX_MSGS    200
+
+/* medidas da janela */
+#define LEFT_W      240
+#define HEAD_H      44
+#define INPUT_H     54
+#define STATUS_H    20
+#define ROW_H       48
+
+/* cores no estilo do Telegram (funcionam em 16 bits; em 256 cores o Windows aproxima) */
+#define C_BLUE      RGB(0x51, 0x7D, 0xA2)
+#define C_BLUE_SEL  RGB(0x41, 0x9F, 0xD9)
+#define C_BADGE     RGB(0x4D, 0xA3, 0xE0)
+#define C_MUTED     RGB(0xA8, 0xB2, 0xBA)
+#define C_CHAT_BG   RGB(0xD7, 0xE3, 0xEC)
+#define C_BUBBLE_IN RGB(0xFF, 0xFF, 0xFF)
+#define C_BUBBLE_OUT RGB(0xEF, 0xFD, 0xDE)
+#define C_TIME_IN   RGB(0xA0, 0xAC, 0xB6)
+#define C_TIME_OUT  RGB(0x6C, 0xB3, 0x5E)
+#define C_TEXT      RGB(0x00, 0x00, 0x00)
+#define C_GRAY      RGB(0x8A, 0x96, 0xA0)
+#define C_LINE      RGB(0xDA, 0xE1, 0xE7)
+#define C_WHITE     RGB(0xFF, 0xFF, 0xFF)
+
+typedef struct {
+    char id[24];
+    int unread;
+    int muted;
+    char title[64];
+    char when[16];
+    char preview[96];
+} DIALOG;
+
+typedef struct {
+    int out;
+    char when[16];
+    char sender[48];
+    char *text;
+    int y, h, w;        /* posicao no painel, altura total, largura do balao */
+} CHATMSG;
+
+static HINSTANCE g_inst;
+static HWND g_main, g_list, g_chat, g_input, g_send;
+static HFONT g_font, g_bold, g_small, g_big, g_avatar;
+static HBRUSH g_white_brush, g_chat_brush;
+static HICON g_icon, g_icon_small;
+static WNDPROC g_input_proc;
+static char g_host[128] = "192.168.1.10";
+static int g_port = 9870;
+static char g_key[80] = "";
+static DIALOG g_dialogs[MAX_DIALOGS];
+static int g_count = 0;
+static char g_cur[24] = "";
+static char g_cur_title[64] = "";
+static char g_subtitle[96] = "";
+static char g_status[160] = "Conectando...";
+static char g_me[64] = "";
+static int g_online = 0;
+static CHATMSG g_msgs[MAX_MSGS];
+static int g_nmsgs = 0;
+static int g_total_h = 0;
+static int g_scroll = 0;
+static int g_chat_w = 0, g_chat_h = 0;
+static int g_tray = 0;
+static int g_new = 0;          /* mensagens novas desde a ultima vez que a janela foi vista */
+static volatile int g_quit = 0;
+
+static const COLORREF g_palette[8] = {
+    RGB(0xE1, 0x70, 0x76), RGB(0x7B, 0xC8, 0x62), RGB(0xE5, 0xA6, 0x4E), RGB(0x65, 0xAA, 0xDD),
+    RGB(0xA6, 0x95, 0xE7), RGB(0xEE, 0x7A, 0xAE), RGB(0x6E, 0xC9, 0xCB), RGB(0xFA, 0xA7, 0x74)
+};
+
+/* ------------------------------------------------------------------ util */
+
+static char *xstrdup(const char *s)
+{
+    char *p = (char *)malloc(strlen(s) + 1);
+    if (p) strcpy(p, s);
+    return p;
+}
+
+static void copyz(char *dst, const char *src, int size)
+{
+    strncpy(dst, src ? src : "", size - 1);
+    dst[size - 1] = '\0';
+}
+
+/* Divide a linha em campos separados por TAB (altera a linha). */
+static int split_tabs(char *line, char **fields, int max)
+{
+    int n = 0;
+    char *p = line;
+    if (!line) return 0;
+    fields[n++] = p;
+    while (*p && n < max) {
+        if (*p == '\t') {
+            *p = '\0';
+            fields[n++] = p + 1;
+        }
+        p++;
+    }
+    return n;
+}
+
+/* Proxima linha terminada em CRLF ou LF; devolve NULL no fim. */
+static char *next_line(char **cursor)
+{
+    char *start = *cursor, *p;
+    if (!start || !*start) return NULL;
+    p = start;
+    while (*p && *p != '\n') p++;
+    if (*p == '\n') {
+        if (p > start && p[-1] == '\r') p[-1] = '\0';
+        *p = '\0';
+        *cursor = p + 1;
+    } else {
+        *cursor = p;
+    }
+    return start;
+}
+
+static unsigned hash_text(const char *s)
+{
+    unsigned h = 5381;
+    while (*s) h = h * 33 + (unsigned char)*s++;
+    return h;
+}
+
+/* Iniciais de "Grupo do Futebol" = "GF". */
+static void initials(const char *name, char *out)
+{
+    int n = 0, word = 1;
+    while (*name && n < 2) {
+        unsigned char c = (unsigned char)*name;
+        if (c == ' ' || c == '-' || c == '(') {
+            word = 1;
+        } else if (word && (IsCharAlphaNumeric((char)c))) {
+            out[n++] = (char)c;
+            word = 0;
+        } else {
+            word = 0;
+        }
+        name++;
+    }
+    if (n == 0) out[n++] = '?';
+    out[n] = '\0';
+    CharUpper(out);
+}
+
+static void set_status(const char *text)
+{
+    RECT r;
+    copyz(g_status, text, sizeof(g_status));
+    if (!g_main) return;
+    GetClientRect(g_main, &r);
+    r.top = r.bottom - STATUS_H;
+    InvalidateRect(g_main, &r, FALSE);
+}
+
+static void invalidate_header(void)
+{
+    RECT r;
+    GetClientRect(g_main, &r);
+    r.bottom = HEAD_H;
+    InvalidateRect(g_main, &r, FALSE);
+}
+
+static HFONT make_font(int height, int weight, const char *face)
+{
+    return CreateFont(height, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                      CLIP_DEFAULT_PRECIS, DEFAULT_QUALITY, DEFAULT_PITCH | FF_SWISS, face);
+}
+
+static void fill_rect(HDC dc, int l, int t, int r, int b, COLORREF color)
+{
+    RECT rc;
+    HBRUSH brush = CreateSolidBrush(color);
+    SetRect(&rc, l, t, r, b);
+    FillRect(dc, &rc, brush);
+    DeleteObject(brush);
+}
+
+static void round_box(HDC dc, int l, int t, int r, int b, int radius, COLORREF fill, COLORREF border)
+{
+    HBRUSH brush = CreateSolidBrush(fill), oldb;
+    HPEN pen = CreatePen(PS_SOLID, 1, border), oldp;
+    oldb = (HBRUSH)SelectObject(dc, brush);
+    oldp = (HPEN)SelectObject(dc, pen);
+    RoundRect(dc, l, t, r, b, radius, radius);
+    SelectObject(dc, oldb);
+    SelectObject(dc, oldp);
+    DeleteObject(brush);
+    DeleteObject(pen);
+}
+
+static void text_at(HDC dc, HFONT font, COLORREF color, RECT *r, const char *text, UINT flags)
+{
+    HFONT old = (HFONT)SelectObject(dc, font);
+    SetTextColor(dc, color);
+    SetBkMode(dc, TRANSPARENT);
+    DrawText(dc, text, -1, r, flags | DT_NOPREFIX);
+    SelectObject(dc, old);
+}
+
+static void draw_avatar(HDC dc, int x, int y, int size, const char *seed, const char *name)
+{
+    char ini[4];
+    RECT r;
+    HBRUSH brush = CreateSolidBrush(g_palette[hash_text(seed) % 8]), oldb;
+    HPEN oldp = (HPEN)SelectObject(dc, GetStockObject(NULL_PEN));
+    oldb = (HBRUSH)SelectObject(dc, brush);
+    Ellipse(dc, x, y, x + size + 1, y + size + 1);
+    SelectObject(dc, oldb);
+    SelectObject(dc, oldp);
+    DeleteObject(brush);
+    initials(name, ini);
+    SetRect(&r, x, y, x + size, y + size);
+    text_at(dc, g_avatar, C_WHITE, &r, ini, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+}
+
+/* ------------------------------------------------------------------ HTTP */
+
+/*
+ * Faz um pedido HTTP/1.0 a ponte. Devolve o corpo (malloc, o chamador libera) ou NULL.
+ * timeout em segundos.
+ */
+static char *http(const char *method, const char *path, const char *body, int timeout)
+{
+    SOCKET s;
+    struct sockaddr_in addr;
+    struct hostent *he;
+    unsigned long ip;
+    char head[512];
+    char *buf, *bodyp;
+    int cap = 8192, len = 0, n, bodylen = body ? (int)strlen(body) : 0;
+    int ms = timeout * 1000;
+
+    ip = inet_addr(g_host);
+    if (ip == INADDR_NONE) {
+        he = gethostbyname(g_host);
+        if (!he) return NULL;
+        memcpy(&ip, he->h_addr_list[0], 4);
+    }
+    s = socket(AF_INET, SOCK_STREAM, 0);
+    if (s == INVALID_SOCKET) return NULL;
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char *)&ms, sizeof(ms));
+    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (const char *)&ms, sizeof(ms));
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons((unsigned short)g_port);
+    addr.sin_addr.s_addr = ip;
+    if (connect(s, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        closesocket(s);
+        return NULL;
+    }
+    sprintf(head, "%s %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: TG98/" APP_VERSION "\r\nContent-Length: %d\r\n\r\n",
+            method, path, g_host, bodylen);
+    if (send(s, head, (int)strlen(head), 0) <= 0 || (bodylen && send(s, body, bodylen, 0) <= 0)) {
+        closesocket(s);
+        return NULL;
+    }
+    buf = (char *)malloc(cap + 1);
+    if (!buf) {
+        closesocket(s);
+        return NULL;
+    }
+    for (;;) {
+        if (len == cap) {
+            char *bigger;
+            cap *= 2;
+            bigger = (char *)realloc(buf, cap + 1);
+            if (!bigger) break;
+            buf = bigger;
+        }
+        n = recv(s, buf + len, cap - len, 0);
+        if (n <= 0) break;
+        len += n;
+    }
+    closesocket(s);
+    buf[len] = '\0';
+    bodyp = strstr(buf, "\r\n\r\n");
+    if (!bodyp) {
+        free(buf);
+        return NULL;
+    }
+    bodyp += 4;
+    memmove(buf, bodyp, strlen(bodyp) + 1);
+    return buf;
+}
+
+/* Monta "/rota?k=CHAVE&..." */
+static void make_path(char *out, const char *route, const char *extra)
+{
+    sprintf(out, "/%s?k=%s%s%s", route, g_key, extra && *extra ? "&" : "", extra ? extra : "");
+}
+
+/* ------------------------------------------------------------------ bandeja */
+
+static void tray_update(const char *tip, int alert)
+{
+    NOTIFYICONDATA nid;
+    memset(&nid, 0, sizeof(nid));
+    /* tamanho da versao 1 da estrutura: o shell do 98 nao aceita as maiores */
+    nid.cbSize = (DWORD)((char *)&nid.szTip - (char *)&nid) + 64;
+    nid.hWnd = g_main;
+    nid.uID = 1;
+    nid.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE;
+    nid.uCallbackMessage = WM_TG_TRAY;
+    nid.hIcon = alert ? LoadIcon(NULL, IDI_EXCLAMATION) : g_icon_small;
+    copyz(nid.szTip, tip, 64);
+    Shell_NotifyIcon(g_tray ? NIM_MODIFY : NIM_ADD, &nid);
+    g_tray = 1;
+}
+
+static void tray_remove(void)
+{
+    NOTIFYICONDATA nid;
+    if (!g_tray) return;
+    memset(&nid, 0, sizeof(nid));
+    nid.cbSize = (DWORD)((char *)&nid.szTip - (char *)&nid) + 64;
+    nid.hWnd = g_main;
+    nid.uID = 1;
+    Shell_NotifyIcon(NIM_DELETE, &nid);
+    g_tray = 0;
+}
+
+static void update_title(void)
+{
+    char title[96];
+    if (g_new > 0) sprintf(title, "%s - %d nova%s", APP_TITLE, g_new, g_new > 1 ? "s" : "");
+    else strcpy(title, APP_TITLE " - Telegram para Windows 98");
+    SetWindowText(g_main, title);
+}
+
+/* ------------------------------------------------------------------ painel de mensagens */
+
+static void free_msgs(void)
+{
+    int i;
+    for (i = 0; i < g_nmsgs; i++) free(g_msgs[i].text);
+    g_nmsgs = 0;
+}
+
+static int show_sender(const CHATMSG *m)
+{
+    return !m->out && m->sender[0] && strcmp(m->sender, g_cur_title) != 0;
+}
+
+/* Calcula altura e largura de cada balao para a largura atual do painel. */
+static void layout_chat(void)
+{
+    HDC dc;
+    HFONT old;
+    RECT r;
+    int i, y = 10, maxw, w;
+    if (!g_chat) return;
+    maxw = g_chat_w * 72 / 100;
+    if (maxw < 120) maxw = 120;
+    dc = GetDC(g_chat);
+    old = (HFONT)SelectObject(dc, g_font);
+    for (i = 0; i < g_nmsgs; i++) {
+        CHATMSG *m = &g_msgs[i];
+        SetRect(&r, 0, 0, maxw - 20, 0);
+        SelectObject(dc, g_font);
+        DrawText(dc, m->text[0] ? m->text : " ", -1, &r, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX | DT_EXPANDTABS);
+        w = r.right + 20;
+        m->h = r.bottom + 26;           /* margens + linha da hora */
+        if (show_sender(m)) {
+            RECT n;
+            SetRect(&n, 0, 0, maxw, 0);
+            SelectObject(dc, g_bold);
+            DrawText(dc, m->sender, -1, &n, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+            if (n.right + 20 > w) w = n.right + 20;
+            m->h += 16;
+        }
+        if (w < 76) w = 76;
+        if (w > maxw) w = maxw;
+        m->w = w;
+        m->y = y;
+        y += m->h + 6;
+    }
+    SelectObject(dc, old);
+    ReleaseDC(g_chat, dc);
+    g_total_h = y + 4;
+}
+
+static void update_scroll(void)
+{
+    SCROLLINFO si;
+    int max_scroll = g_total_h - g_chat_h;
+    if (max_scroll < 0) max_scroll = 0;
+    if (g_scroll > max_scroll) g_scroll = max_scroll;
+    if (g_scroll < 0) g_scroll = 0;
+    memset(&si, 0, sizeof(si));
+    si.cbSize = sizeof(si);
+    si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
+    si.nMin = 0;
+    si.nMax = g_total_h > 0 ? g_total_h - 1 : 0;
+    si.nPage = g_chat_h;
+    si.nPos = g_scroll;
+    SetScrollInfo(g_chat, SB_VERT, &si, TRUE);
+}
+
+static void scroll_to_bottom(void)
+{
+    g_scroll = g_total_h;
+    update_scroll();
+    InvalidateRect(g_chat, NULL, FALSE);
+}
+
+static void paint_bubble(HDC dc, const CHATMSG *m, int top)
+{
+    RECT r;
+    int left = m->out ? g_chat_w - m->w - 12 : 12;
+    int y = top + 8;
+    COLORREF fill = m->out ? C_BUBBLE_OUT : C_BUBBLE_IN;
+    round_box(dc, left, top, left + m->w, top + m->h, 14, fill, m->out ? RGB(0xD3, 0xEC, 0xBD) : RGB(0xC9, 0xD5, 0xDE));
+    if (show_sender(m)) {
+        SetRect(&r, left + 10, y, left + m->w - 10, y + 16);
+        text_at(dc, g_bold, g_palette[hash_text(m->sender) % 8], &r, m->sender, DT_SINGLELINE | DT_END_ELLIPSIS);
+        y += 16;
+    }
+    SetRect(&r, left + 10, y, left + m->w - 10, top + m->h - 16);
+    text_at(dc, g_font, C_TEXT, &r, m->text, DT_WORDBREAK | DT_EXPANDTABS);
+    SetRect(&r, left + 10, top + m->h - 17, left + m->w - 9, top + m->h - 3);
+    text_at(dc, g_small, m->out ? C_TIME_OUT : C_TIME_IN, &r, m->when, DT_RIGHT | DT_SINGLELINE);
+}
+
+static void paint_chat(HWND hwnd)
+{
+    PAINTSTRUCT ps;
+    HDC dc = BeginPaint(hwnd, &ps), mem;
+    HBITMAP bmp, oldbmp;
+    RECT r;
+    int i;
+    GetClientRect(hwnd, &r);
+    /* desenha num bitmap e copia de uma vez, sem piscar */
+    mem = CreateCompatibleDC(dc);
+    bmp = CreateCompatibleBitmap(dc, r.right, r.bottom);
+    oldbmp = (HBITMAP)SelectObject(mem, bmp);
+    FillRect(mem, &r, g_chat_brush);
+    if (g_nmsgs == 0) {
+        const char *hint = g_cur[0] ? "Nenhuma mensagem ainda" : "Escolha uma conversa para come\xe7\x61r";
+        SIZE sz;
+        HFONT old = (HFONT)SelectObject(mem, g_font);
+        GetTextExtentPoint32(mem, hint, (int)strlen(hint), &sz);
+        SelectObject(mem, old);
+        round_box(mem, (r.right - sz.cx) / 2 - 12, r.bottom / 2 - 12, (r.right + sz.cx) / 2 + 12, r.bottom / 2 + 12, 22,
+                  RGB(0x8F, 0xA6, 0xB8), RGB(0x8F, 0xA6, 0xB8));
+        SetRect(&r, 0, r.bottom / 2 - 12, r.right, r.bottom / 2 + 12);
+        text_at(mem, g_font, C_WHITE, &r, hint, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        GetClientRect(hwnd, &r);
+    }
+    for (i = 0; i < g_nmsgs; i++) {
+        int top = g_msgs[i].y - g_scroll;
+        if (top + g_msgs[i].h < ps.rcPaint.top || top > ps.rcPaint.bottom) continue;
+        paint_bubble(mem, &g_msgs[i], top);
+    }
+    BitBlt(dc, 0, 0, r.right, r.bottom, mem, 0, 0, SRCCOPY);
+    SelectObject(mem, oldbmp);
+    DeleteObject(bmp);
+    DeleteDC(mem);
+    EndPaint(hwnd, &ps);
+}
+
+static int msg_at(int y)
+{
+    int i;
+    y += g_scroll;
+    for (i = 0; i < g_nmsgs; i++)
+        if (y >= g_msgs[i].y && y < g_msgs[i].y + g_msgs[i].h) return i;
+    return -1;
+}
+
+static void copy_text(const char *text)
+{
+    HGLOBAL mem;
+    char *p;
+    if (!OpenClipboard(g_main)) return;
+    EmptyClipboard();
+    mem = GlobalAlloc(GMEM_MOVEABLE | GMEM_DDESHARE, strlen(text) + 1);
+    if (mem) {
+        p = (char *)GlobalLock(mem);
+        strcpy(p, text);
+        GlobalUnlock(mem);
+        SetClipboardData(CF_TEXT, mem);
+    }
+    CloseClipboard();
+    set_status("Mensagem copiada para a \xe1rea de transfer\xeancia.");
+}
+
+static LRESULT CALLBACK chat_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    int old = g_scroll;
+    switch (msg) {
+    case WM_PAINT:
+        paint_chat(hwnd);
+        return 0;
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_SIZE: {
+        int at_bottom = g_scroll + g_chat_h >= g_total_h - 4;
+        g_chat_w = LOWORD(lp);
+        g_chat_h = HIWORD(lp);
+        layout_chat();
+        if (at_bottom) g_scroll = g_total_h;
+        update_scroll();
+        InvalidateRect(hwnd, NULL, FALSE);
+        return 0;
+    }
+    case WM_VSCROLL:
+        switch (LOWORD(wp)) {
+        case SB_LINEUP: g_scroll -= 24; break;
+        case SB_LINEDOWN: g_scroll += 24; break;
+        case SB_PAGEUP: g_scroll -= g_chat_h - 30; break;
+        case SB_PAGEDOWN: g_scroll += g_chat_h - 30; break;
+        case SB_TOP: g_scroll = 0; break;
+        case SB_BOTTOM: g_scroll = g_total_h; break;
+        case SB_THUMBTRACK:
+        case SB_THUMBPOSITION: g_scroll = HIWORD(wp); break;
+        }
+        break;
+    case WM_MOUSEWHEEL:
+        g_scroll -= ((short)HIWORD(wp)) / 120 * 60;
+        break;
+    case WM_KEYDOWN:
+        if (wp == VK_PRIOR) g_scroll -= g_chat_h - 30;
+        else if (wp == VK_NEXT) g_scroll += g_chat_h - 30;
+        else if (wp == VK_HOME) g_scroll = 0;
+        else if (wp == VK_END) g_scroll = g_total_h;
+        else return 0;
+        break;
+    case WM_LBUTTONDOWN:
+        SetFocus(hwnd);
+        return 0;
+    case WM_LBUTTONDBLCLK: {
+        int i = msg_at(HIWORD(lp));
+        if (i >= 0) copy_text(g_msgs[i].text);
+        return 0;
+    }
+    default:
+        return DefWindowProc(hwnd, msg, wp, lp);
+    }
+    update_scroll();
+    if (g_scroll != old) InvalidateRect(hwnd, NULL, FALSE);
+    return 0;
+}
+
+/* ------------------------------------------------------------------ conversas */
+
+static void fill_list(void)
+{
+    int i, sel = -1;
+    SendMessage(g_list, WM_SETREDRAW, FALSE, 0);
+    SendMessage(g_list, LB_RESETCONTENT, 0, 0);
+    for (i = 0; i < g_count; i++) {
+        SendMessage(g_list, LB_ADDSTRING, 0, (LPARAM)i);
+        if (strcmp(g_dialogs[i].id, g_cur) == 0) sel = i;
+    }
+    if (sel >= 0) SendMessage(g_list, LB_SETCURSEL, sel, 0);
+    SendMessage(g_list, WM_SETREDRAW, TRUE, 0);
+    InvalidateRect(g_list, NULL, TRUE);
+}
+
+static void draw_dialog(const DRAWITEMSTRUCT *di)
+{
+    HDC dc = di->hDC;
+    RECT r = di->rcItem, t;
+    DIALOG *d;
+    int sel = (di->itemState & ODS_SELECTED) != 0;
+    COLORREF fg = sel ? C_WHITE : C_TEXT, sub = sel ? RGB(0xE4, 0xF1, 0xFA) : C_GRAY;
+    int badge_w = 0;
+    char num[12];
+    if ((int)di->itemID < 0 || (int)di->itemID >= g_count) return;
+    d = &g_dialogs[di->itemID];
+    fill_rect(dc, r.left, r.top, r.right, r.bottom, sel ? C_BLUE_SEL : C_WHITE);
+    draw_avatar(dc, r.left + 8, r.top + 6, 36, d->id, d->title);
+    /* hora */
+    SetRect(&t, r.left + 52, r.top + 7, r.right - 8, r.top + 23);
+    text_at(dc, g_small, sub, &t, d->when, DT_RIGHT | DT_SINGLELINE);
+    /* nome */
+    SetRect(&t, r.left + 52, r.top + 6, r.right - 46, r.top + 24);
+    text_at(dc, g_bold, fg, &t, d->title, DT_SINGLELINE | DT_END_ELLIPSIS);
+    /* contador de nao lidas */
+    if (d->unread > 0) {
+        SIZE sz;
+        HFONT old = (HFONT)SelectObject(dc, g_bold);
+        sprintf(num, "%d", d->unread > 999 ? 999 : d->unread);
+        GetTextExtentPoint32(dc, num, (int)strlen(num), &sz);
+        SelectObject(dc, old);
+        badge_w = sz.cx + 12;
+        if (badge_w < 20) badge_w = 20;
+        round_box(dc, r.right - 8 - badge_w, r.top + 26, r.right - 8, r.top + 44, 18,
+                  sel ? C_WHITE : (d->muted ? C_MUTED : C_BADGE), sel ? C_WHITE : (d->muted ? C_MUTED : C_BADGE));
+        SetRect(&t, r.right - 8 - badge_w, r.top + 26, r.right - 8, r.top + 44);
+        text_at(dc, g_bold, sel ? C_BLUE_SEL : C_WHITE, &t, num, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        badge_w += 6;
+    }
+    /* previa */
+    SetRect(&t, r.left + 52, r.top + 27, r.right - 8 - badge_w, r.top + 44);
+    text_at(dc, g_font, sub, &t, d->preview, DT_SINGLELINE | DT_END_ELLIPSIS);
+    if (!sel) {
+        fill_rect(dc, r.left + 52, r.bottom - 1, r.right, r.bottom, C_LINE);
+    }
+}
+
+static void load_dialogs(void)
+{
+    char path[256], *resp, *cursor, *line, *f[8];
+    int n;
+    HCURSOR old = SetCursor(LoadCursor(NULL, IDC_WAIT));
+    make_path(path, "dialogs", "n=60");
+    resp = http("GET", path, NULL, 30);
+    SetCursor(old);
+    if (!resp) {
+        set_status("Sem conex\xe3o com a ponte do Telegram. Confira o TG98.INI e a rede.");
+        return;
+    }
+    cursor = resp;
+    line = next_line(&cursor);
+    if (!line || strncmp(line, "OK", 2) != 0) {
+        char msg[256];
+        sprintf(msg, "Erro da ponte: %.200s", line ? line : "(vazio)");
+        set_status(msg);
+        free(resp);
+        return;
+    }
+    g_count = 0;
+    while ((line = next_line(&cursor)) != NULL && g_count < MAX_DIALOGS) {
+        n = split_tabs(line, f, 8);
+        if (n < 6) continue;
+        copyz(g_dialogs[g_count].id, f[0], sizeof(g_dialogs[0].id));
+        g_dialogs[g_count].unread = atoi(f[1]);
+        g_dialogs[g_count].muted = atoi(f[2]);
+        copyz(g_dialogs[g_count].title, f[3], sizeof(g_dialogs[0].title));
+        copyz(g_dialogs[g_count].when, f[4], sizeof(g_dialogs[0].when));
+        copyz(g_dialogs[g_count].preview, f[5], sizeof(g_dialogs[0].preview));
+        {   /* a previa vem com 0x1F no lugar das quebras de linha */
+            char *p;
+            for (p = g_dialogs[g_count].preview; *p; p++) if (*p == '\x1f') *p = ' ';
+        }
+        g_count++;
+    }
+    free(resp);
+    fill_list();
+}
+
+static int find_dialog(const char *id)
+{
+    int i;
+    for (i = 0; i < g_count; i++)
+        if (strcmp(g_dialogs[i].id, id) == 0) return i;
+    return -1;
+}
+
+/* Copia o texto trocando 0x1F por CRLF. */
+static char *convert_text(const char *text)
+{
+    int extra = 0;
+    const char *p;
+    char *out, *q;
+    for (p = text; *p; p++) if (*p == '\x1f') extra++;
+    out = (char *)malloc(strlen(text) + extra + 1);
+    if (!out) return NULL;
+    for (p = text, q = out; *p; p++) {
+        if (*p == '\x1f') {
+            *q++ = '\r';
+            *q++ = '\n';
+        } else {
+            *q++ = *p;
+        }
+    }
+    *q = '\0';
+    return out;
+}
+
+static void load_messages(void)
+{
+    char path[256], extra[96], *resp, *cursor, *line, *f[6], status[160];
+    int n, idx;
+    HCURSOR old;
+    if (!g_cur[0]) return;
+    sprintf(extra, "chat=%s&n=40&read=1", g_cur);
+    make_path(path, "messages", extra);
+    old = SetCursor(LoadCursor(NULL, IDC_WAIT));
+    resp = http("GET", path, NULL, 30);
+    SetCursor(old);
+    if (!resp) {
+        set_status("Sem conex\xe3o com a ponte do Telegram.");
+        return;
+    }
+    cursor = resp;
+    line = next_line(&cursor);
+    if (!line || strncmp(line, "OK", 2) != 0) {
+        sprintf(status, "Erro: %.140s", line ? line : "(vazio)");
+        set_status(status);
+        free(resp);
+        return;
+    }
+    free_msgs();
+    while ((line = next_line(&cursor)) != NULL && g_nmsgs < MAX_MSGS) {
+        CHATMSG *m = &g_msgs[g_nmsgs];
+        n = split_tabs(line, f, 6);
+        if (n < 5) continue;
+        m->text = convert_text(f[4]);
+        if (!m->text) break;
+        m->out = atoi(f[2]);
+        copyz(m->when, f[1], sizeof(m->when));
+        copyz(m->sender, f[3], sizeof(m->sender));
+        g_nmsgs++;
+    }
+    free(resp);
+    idx = find_dialog(g_cur);
+    if (idx >= 0) g_dialogs[idx].unread = 0;
+    sprintf(g_subtitle, "%d mensage%s", g_nmsgs, g_nmsgs == 1 ? "m" : "ns");
+    invalidate_header();
+    set_status("Enter envia, Shift+Enter quebra a linha. Duplo clique num bal\xe3o copia a mensagem.");
+    fill_list();
+    layout_chat();
+    scroll_to_bottom();
+}
+
+static void send_message(void)
+{
+    char path[256], extra[64], *text, *resp;
+    int len;
+    if (!g_cur[0]) {
+        set_status("Escolha uma conversa na lista.");
+        return;
+    }
+    len = GetWindowTextLength(g_input);
+    if (len <= 0) return;
+    text = (char *)malloc(len + 1);
+    if (!text) return;
+    GetWindowText(g_input, text, len + 1);
+    sprintf(extra, "chat=%s", g_cur);
+    make_path(path, "send", extra);
+    resp = http("POST", path, text, 30);
+    free(text);
+    if (resp && strncmp(resp, "OK", 2) == 0) {
+        SetWindowText(g_input, "");
+        load_messages();
+    } else {
+        set_status("N\xe3o consegui enviar. A ponte do Telegram respondeu?");
+    }
+    if (resp) free(resp);
+    SetFocus(g_input);
+}
+
+/* ------------------------------------------------------------------ escuta */
+
+/* Thread que espera mensagens novas (/poll) e avisa a janela. */
+static DWORD WINAPI poll_thread(LPVOID unused)
+{
+    char path[256], extra[64], *resp, *cursor, *line, *f[3];
+    long seq = 0;
+    int online = -1;
+    (void)unused;
+    while (!g_quit) {
+        sprintf(extra, "since=%ld&wait=25", seq);
+        make_path(path, "poll", extra);
+        resp = http("GET", path, NULL, 45);
+        if (!resp || strncmp(resp, "OK", 2) != 0) {
+            if (online != 0) PostMessage(g_main, WM_TG_STATE, 0, 0);
+            online = 0;
+            if (resp) free(resp);
+            Sleep(5000);
+            continue;
+        }
+        if (online != 1) PostMessage(g_main, WM_TG_STATE, 1, 0);
+        online = 1;
+        cursor = resp;
+        line = next_line(&cursor);
+        if (split_tabs(line, f, 3) >= 2) {
+            long now = atol(f[1]);
+            int first = (seq == 0);
+            seq = now;
+            while ((line = next_line(&cursor)) != NULL)
+                if (!first) PostMessage(g_main, WM_TG_EVENT, 0, (LPARAM)xstrdup(line));
+        }
+        free(resp);
+    }
+    return 0;
+}
+
+static void on_event(char *line)
+{
+    char *f[7], tip[64];
+    int n, idx, out, muted, foreground;
+    n = split_tabs(line, f, 7);
+    if (n < 7) return;
+    out = atoi(f[2]);
+    muted = atoi(f[3]);
+    foreground = (GetForegroundWindow() == g_main) && IsWindowVisible(g_main) && !IsIconic(g_main);
+    if (strcmp(f[1], g_cur) == 0 && foreground) {
+        load_messages();
+        return;
+    }
+    idx = find_dialog(f[1]);
+    if (idx < 0) {
+        load_dialogs();
+        idx = find_dialog(f[1]);
+    } else {
+        if (!out) g_dialogs[idx].unread++;
+        copyz(g_dialogs[idx].preview, f[6], sizeof(g_dialogs[idx].preview));
+        fill_list();
+    }
+    if (strcmp(f[1], g_cur) == 0) load_messages();
+    if (out || muted) return;
+    g_new++;
+    update_title();
+    _snprintf(tip, sizeof(tip) - 1, "%s: %s", f[5][0] ? f[5] : f[4], f[6]);
+    tip[sizeof(tip) - 1] = '\0';
+    tray_update(tip, 1);
+    if (!foreground) {
+        FlashWindow(g_main, TRUE);
+        MessageBeep(MB_ICONASTERISK);
+    }
+}
+
+/* ------------------------------------------------------------------ janela */
+
+static LRESULT CALLBACK input_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    if (msg == WM_KEYDOWN && wp == VK_RETURN && !(GetKeyState(VK_SHIFT) & 0x8000)) {
+        send_message();
+        return 0;
+    }
+    if (msg == WM_CHAR && wp == '\r' && !(GetKeyState(VK_SHIFT) & 0x8000)) return 0;
+    return CallWindowProc(g_input_proc, hwnd, msg, wp, lp);
+}
+
+static void layout(int w, int h)
+{
+    int right = w - LEFT_W - 1;
+    MoveWindow(g_list, 0, HEAD_H, LEFT_W, h - HEAD_H - STATUS_H, TRUE);
+    MoveWindow(g_chat, LEFT_W + 1, HEAD_H, right, h - HEAD_H - INPUT_H - STATUS_H, TRUE);
+    MoveWindow(g_input, LEFT_W + 12, h - STATUS_H - INPUT_H + 10, right - 120, INPUT_H - 20, TRUE);
+    MoveWindow(g_send, w - 98, h - STATUS_H - INPUT_H + 11, 86, INPUT_H - 22, TRUE);
+}
+
+static void paint_main(HWND hwnd)
+{
+    PAINTSTRUCT ps;
+    HDC dc = BeginPaint(hwnd, &ps);
+    RECT r, t;
+    char line[128];
+    GetClientRect(hwnd, &r);
+    /* cabecalho da esquerda: azul com o nome do programa */
+    fill_rect(dc, 0, 0, LEFT_W, HEAD_H, C_BLUE);
+    DrawIconEx(dc, 10, (HEAD_H - 24) / 2, g_icon, 24, 24, 0, NULL, DI_NORMAL);
+    SetRect(&t, 42, 6, LEFT_W - 8, 24);
+    text_at(dc, g_big, C_WHITE, &t, "Telegram 98", DT_SINGLELINE);
+    if (g_online) sprintf(line, "conectado como %.40s", g_me);
+    else strcpy(line, "conectando...");
+    SetRect(&t, 42, 24, LEFT_W - 8, 40);
+    text_at(dc, g_small, RGB(0xD5, 0xE4, 0xF0), &t, line, DT_SINGLELINE | DT_END_ELLIPSIS);
+    /* cabecalho da direita: conversa aberta */
+    fill_rect(dc, LEFT_W, 0, r.right, HEAD_H - 1, C_WHITE);
+    fill_rect(dc, LEFT_W, HEAD_H - 1, r.right, HEAD_H, C_LINE);
+    fill_rect(dc, LEFT_W, 0, LEFT_W + 1, r.bottom - STATUS_H, C_LINE);
+    if (g_cur[0]) {
+        draw_avatar(dc, LEFT_W + 12, 6, 32, g_cur, g_cur_title);
+        SetRect(&t, LEFT_W + 54, 6, r.right - 10, 24);
+        text_at(dc, g_bold, C_TEXT, &t, g_cur_title, DT_SINGLELINE | DT_END_ELLIPSIS);
+        SetRect(&t, LEFT_W + 54, 24, r.right - 10, 40);
+        text_at(dc, g_small, C_GRAY, &t, g_subtitle, DT_SINGLELINE);
+    } else {
+        SetRect(&t, LEFT_W + 14, 0, r.right - 10, HEAD_H);
+        text_at(dc, g_font, C_GRAY, &t, "Nenhuma conversa aberta", DT_SINGLELINE | DT_VCENTER);
+    }
+    /* faixa da digitacao */
+    fill_rect(dc, LEFT_W + 1, r.bottom - STATUS_H - INPUT_H, r.right, r.bottom - STATUS_H, C_WHITE);
+    fill_rect(dc, LEFT_W + 1, r.bottom - STATUS_H - INPUT_H, r.right, r.bottom - STATUS_H - INPUT_H + 1, C_LINE);
+    /* barra de status */
+    fill_rect(dc, 0, r.bottom - STATUS_H, r.right, r.bottom, GetSysColor(COLOR_BTNFACE));
+    fill_rect(dc, 0, r.bottom - STATUS_H, r.right, r.bottom - STATUS_H + 1, GetSysColor(COLOR_BTNSHADOW));
+    SetRect(&t, 8, r.bottom - STATUS_H + 1, r.right - 8, r.bottom);
+    text_at(dc, g_font, GetSysColor(COLOR_BTNTEXT), &t, g_status, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+    EndPaint(hwnd, &ps);
+}
+
+static void draw_send_button(const DRAWITEMSTRUCT *di)
+{
+    RECT r = di->rcItem;
+    int down = (di->itemState & ODS_SELECTED) != 0;
+    COLORREF c = down ? RGB(0x3A, 0x86, 0xC4) : C_BADGE;
+    fill_rect(di->hDC, r.left, r.top, r.right, r.bottom, C_WHITE);
+    round_box(di->hDC, r.left, r.top, r.right, r.bottom, 10, c, c);
+    if (down) OffsetRect(&r, 1, 1);
+    text_at(di->hDC, g_bold, C_WHITE, &r, "Enviar", DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    if (di->itemState & ODS_FOCUS) {
+        InflateRect(&r, -4, -4);
+        DrawFocusRect(di->hDC, &r);
+    }
+}
+
+static HWND child(const char *cls, const char *text, DWORD style, DWORD ex, int id)
+{
+    HWND h = CreateWindowEx(ex, cls, text, WS_CHILD | WS_VISIBLE | style, 0, 0, 10, 10,
+                            g_main, (HMENU)id, g_inst, NULL);
+    SendMessage(h, WM_SETFONT, (WPARAM)g_font, TRUE);
+    return h;
+}
+
+static void restore_window(void)
+{
+    ShowWindow(g_main, SW_SHOW);
+    ShowWindow(g_main, SW_RESTORE);
+    SetForegroundWindow(g_main);
+    g_new = 0;
+    update_title();
+    tray_update(APP_TITLE " - Telegram", 0);
+    if (g_cur[0]) load_messages();
+}
+
+static void open_dialog(int sel)
+{
+    if (sel < 0 || sel >= g_count) return;
+    copyz(g_cur, g_dialogs[sel].id, sizeof(g_cur));
+    copyz(g_cur_title, g_dialogs[sel].title, sizeof(g_cur_title));
+    g_subtitle[0] = '\0';
+    free_msgs();
+    InvalidateRect(g_chat, NULL, FALSE);
+    invalidate_header();
+    load_messages();
+    SetFocus(g_input);
+}
+
+static LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    switch (msg) {
+    case WM_CREATE: {
+        HMENU bar = CreateMenu(), menu = CreatePopupMenu();
+        g_main = hwnd;
+        g_list = child("LISTBOX", "", WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | LBS_OWNERDRAWFIXED, 0, IDC_LIST);
+        g_chat = child("TG98Chat", "", WS_VSCROLL | WS_TABSTOP, 0, IDC_CHAT);
+        g_input = child("EDIT", "", WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | WS_TABSTOP | WS_BORDER, 0, IDC_INPUT);
+        g_send = child("BUTTON", "Enviar", BS_OWNERDRAW | WS_TABSTOP, 0, IDC_SEND);
+        SendMessage(g_input, EM_LIMITTEXT, 4000, 0);
+        g_input_proc = (WNDPROC)SetWindowLong(g_input, GWL_WNDPROC, (LONG)input_proc);
+        AppendMenu(menu, MF_STRING, IDM_REFRESH, "&Atualizar\tF5");
+        AppendMenu(menu, MF_STRING, IDM_COPY, "&Copiar conversa");
+        AppendMenu(menu, MF_STRING, IDM_ABOUT, "&Sobre o TG98");
+        AppendMenu(menu, MF_SEPARATOR, 0, NULL);
+        AppendMenu(menu, MF_STRING, IDM_EXIT, "Sai&r");
+        AppendMenu(bar, MF_POPUP, (UINT)menu, "&Telegram");
+        SetMenu(hwnd, bar);
+        tray_update(APP_TITLE " - Telegram", 0);
+        return 0;
+    }
+    case WM_MEASUREITEM: {
+        MEASUREITEMSTRUCT *mi = (MEASUREITEMSTRUCT *)lp;
+        if (mi->CtlID == IDC_LIST) mi->itemHeight = ROW_H;
+        return TRUE;
+    }
+    case WM_DRAWITEM: {
+        DRAWITEMSTRUCT *di = (DRAWITEMSTRUCT *)lp;
+        if (di->CtlID == IDC_LIST) draw_dialog(di);
+        else if (di->CtlID == IDC_SEND) draw_send_button(di);
+        return TRUE;
+    }
+    case WM_CTLCOLORLISTBOX:
+        return (LRESULT)g_white_brush;
+    case WM_PAINT:
+        paint_main(hwnd);
+        return 0;
+    case WM_GETMINMAXINFO: {
+        MINMAXINFO *mm = (MINMAXINFO *)lp;
+        mm->ptMinTrackSize.x = 560;
+        mm->ptMinTrackSize.y = 380;
+        return 0;
+    }
+    case WM_SIZE:
+        if (wp == SIZE_MINIMIZED) {
+            ShowWindow(hwnd, SW_HIDE);   /* fica so na bandeja */
+            return 0;
+        }
+        layout(LOWORD(lp), HIWORD(lp));
+        InvalidateRect(hwnd, NULL, FALSE);
+        return 0;
+    case WM_ACTIVATE:
+        if (LOWORD(wp) != WA_INACTIVE && g_new) {
+            g_new = 0;
+            update_title();
+            tray_update(APP_TITLE " - Telegram", 0);
+        }
+        break;
+    case WM_COMMAND:
+        switch (LOWORD(wp)) {
+        case IDC_LIST:
+            if (HIWORD(wp) == LBN_SELCHANGE)
+                open_dialog((int)SendMessage(g_list, LB_GETCURSEL, 0, 0));
+            return 0;
+        case IDC_SEND:
+            send_message();
+            return 0;
+        case IDM_REFRESH:
+            load_dialogs();
+            load_messages();
+            return 0;
+        case IDM_COPY: {
+            int i, size = 1;
+            char *all;
+            for (i = 0; i < g_nmsgs; i++) size += (int)strlen(g_msgs[i].text) + 80;
+            all = (char *)malloc(size);
+            if (!all) return 0;
+            all[0] = '\0';
+            for (i = 0; i < g_nmsgs; i++) {
+                sprintf(all + strlen(all), "[%s] %s: ", g_msgs[i].when, g_msgs[i].out ? "Voc\xea" : g_msgs[i].sender);
+                strcat(all, g_msgs[i].text);
+                strcat(all, "\r\n");
+            }
+            copy_text(all);
+            set_status("Conversa copiada para a \xe1rea de transfer\xeancia.");
+            free(all);
+            return 0;
+        }
+        case IDM_ABOUT:
+            MessageBox(hwnd, "TG98 " APP_VERSION " - Telegram para Windows 98\n\n"
+                       "As mensagens passam por uma ponte (gateway.py)\n"
+                       "que fala com o Telegram pela sua conta.\n\n"
+                       "Enter envia, Shift+Enter quebra a linha.\n"
+                       "Duplo clique num bal\xe3o copia a mensagem.\n"
+                       "Minimizar deixa o TG98 s\xf3 na bandeja.", APP_TITLE, MB_ICONINFORMATION);
+            return 0;
+        case IDM_EXIT:
+            DestroyWindow(hwnd);
+            return 0;
+        }
+        break;
+    case WM_TG_EVENT:
+        if (lp) {
+            on_event((char *)lp);
+            free((void *)lp);
+        }
+        return 0;
+    case WM_TG_STATE:
+        if (wp) {
+            char path[160], *resp, *cursor, *line, *f[3];
+            make_path(path, "ping", "");
+            resp = http("GET", path, NULL, 15);
+            if (resp) {
+                cursor = resp;
+                line = next_line(&cursor);
+                if (line && split_tabs(line, f, 3) >= 2 && strcmp(f[0], "OK") == 0) {
+                    copyz(g_me, f[1], sizeof(g_me));
+                    g_online = 1;
+                    set_status("Pronto. Escolha uma conversa \xe0 esquerda.");
+                    invalidate_header();
+                }
+                free(resp);
+            }
+            if (g_count == 0) load_dialogs();
+        } else {
+            g_online = 0;
+            invalidate_header();
+            set_status("Sem conex\xe3o com a ponte do Telegram. Tentando de novo...");
+        }
+        return 0;
+    case WM_TG_TRAY:
+        if (lp == WM_LBUTTONDBLCLK || lp == WM_LBUTTONUP) restore_window();
+        return 0;
+    case WM_CLOSE:
+        DestroyWindow(hwnd);
+        return 0;
+    case WM_DESTROY:
+        g_quit = 1;
+        tray_remove();
+        PostQuitMessage(0);
+        return 0;
+    }
+    return DefWindowProc(hwnd, msg, wp, lp);
+}
+
+static void read_config(void)
+{
+    char ini[MAX_PATH], *slash;
+    GetModuleFileName(NULL, ini, MAX_PATH);
+    slash = strrchr(ini, '\\');
+    if (slash) strcpy(slash + 1, "TG98.INI");
+    else strcpy(ini, "TG98.INI");
+    GetPrivateProfileString("tg98", "host", g_host, g_host, sizeof(g_host), ini);
+    g_port = GetPrivateProfileInt("tg98", "port", g_port, ini);
+    GetPrivateProfileString("tg98", "key", "", g_key, sizeof(g_key), ini);
+}
+
+static void make_fonts(void)
+{
+    /* Tahoma vem com o IE 5+; sem ela o Windows usa a fonte sem serifa parecida */
+    g_font = make_font(-11, FW_NORMAL, "Tahoma");
+    g_bold = make_font(-11, FW_BOLD, "Tahoma");
+    g_small = make_font(-10, FW_NORMAL, "Tahoma");
+    g_big = make_font(-14, FW_BOLD, "Tahoma");
+    g_avatar = make_font(-13, FW_BOLD, "Tahoma");
+}
+
+int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
+{
+    WNDCLASS wc;
+    WSADATA wsa;
+    MSG msg;
+    HACCEL accel;
+    ACCEL keys[1];
+    DWORD tid;
+    HWND other;
+    (void)prev;
+    (void)cmd;
+
+    other = FindWindow("TG98Main", NULL);
+    if (other) {                    /* ja aberto: traz para a frente */
+        ShowWindow(other, SW_SHOW);
+        ShowWindow(other, SW_RESTORE);
+        SetForegroundWindow(other);
+        return 0;
+    }
+    g_inst = inst;
+    read_config();
+    if (!g_key[0]) {
+        MessageBox(NULL, "Falta a chave (key=) no TG98.INI, ao lado do TG98.EXE.", APP_TITLE, MB_ICONSTOP);
+        return 1;
+    }
+    if (WSAStartup(MAKEWORD(1, 1), &wsa) != 0) {
+        MessageBox(NULL, "O Winsock n\xe3o iniciou.", APP_TITLE, MB_ICONSTOP);
+        return 1;
+    }
+    make_fonts();
+    g_white_brush = CreateSolidBrush(C_WHITE);
+    g_chat_brush = CreateSolidBrush(C_CHAT_BG);
+    g_icon = (HICON)LoadImage(inst, MAKEINTRESOURCE(IDI_TG98), IMAGE_ICON, 32, 32, 0);
+    g_icon_small = (HICON)LoadImage(inst, MAKEINTRESOURCE(IDI_TG98), IMAGE_ICON, 16, 16, 0);
+    if (!g_icon) g_icon = LoadIcon(NULL, IDI_APPLICATION);
+    if (!g_icon_small) g_icon_small = g_icon;
+
+    memset(&wc, 0, sizeof(wc));
+    wc.style = CS_DBLCLKS;
+    wc.lpfnWndProc = chat_proc;
+    wc.hInstance = inst;
+    wc.hCursor = LoadCursor(NULL, IDC_ARROW);
+    wc.lpszClassName = "TG98Chat";
+    RegisterClass(&wc);
+
+    memset(&wc, 0, sizeof(wc));
+    wc.lpfnWndProc = main_proc;
+    wc.hInstance = inst;
+    wc.hIcon = g_icon;
+    wc.hCursor = LoadCursor(NULL, IDC_ARROW);
+    wc.hbrBackground = NULL;
+    wc.lpszClassName = "TG98Main";
+    RegisterClass(&wc);
+    CreateWindow("TG98Main", APP_TITLE, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, 760, 520,
+                 NULL, NULL, inst, NULL);
+    update_title();
+    ShowWindow(g_main, show);
+    UpdateWindow(g_main);
+    keys[0].fVirt = FVIRTKEY;
+    keys[0].key = VK_F5;
+    keys[0].cmd = IDM_REFRESH;
+    accel = CreateAcceleratorTable(keys, 1);
+    CreateThread(NULL, 0, poll_thread, NULL, 0, &tid);
+    while (GetMessage(&msg, NULL, 0, 0)) {
+        if (!TranslateAccelerator(g_main, accel, &msg)) {
+            TranslateMessage(&msg);
+            DispatchMessage(&msg);
+        }
+    }
+    WSACleanup();
+    return 0;
+}

@@ -1,0 +1,6 @@
+[tg98]
+; Address of the machine running gateway.py / Endereco da maquina com o gateway.py
+host=192.168.1.10
+port=9870
+; Same value as KEY= in tg98.env / Mesmo valor de KEY= no tg98.env
+key=CHANGE_ME

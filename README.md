@@ -1,0 +1,145 @@
+# TG98 — Telegram for Windows 98
+
+**[English](#english) · [Português](#português)**
+
+![TG98 group chat](docs/screenshots/group-chat.png)
+
+---
+
+## English
+
+TG98 is a native Telegram client for Windows 95/98/ME. It is about 47 KB, written in C89 against plain Win32 and Winsock 1.1, with no DirectX, no .NET and no extra DLLs.
+
+Windows 98 can't speak MTProto or modern TLS, so a small **gateway** does that part. It runs on any Linux box (a Raspberry Pi works fine), logs in to *your* Telegram account with [Telethon](https://github.com/LonamiWebs/Telethon) and offers TG98 a tiny HTTP/1.0 text protocol on the local network.
+
+```
+Windows 98 (TG98.EXE) --HTTP/1.0, cp1252--> gateway.py (Linux) --MTProto--> Telegram
+```
+
+### Features
+
+- Chat list with colored initials avatars, last message preview, time and unread counter (gray when muted)
+- Chat bubbles: yours on the right in green, received on the left, with the sender's name in groups
+- Long messages wrap and scroll in a custom view (the Win9x listbox caps item height at 255 px, so TG98 doesn't use one)
+- New messages arrive by long-poll: the window flashes, the tray icon changes and the PC beeps
+- Enter sends, Shift+Enter adds a line break, double-click a bubble to copy it, F5 refreshes
+- Minimize to tray; only one instance runs at a time
+- Accented text is handled in Windows-1252; emoji become text such as `:-D`
+
+### Screenshots
+
+| Start | Private chat |
+|---|---|
+| ![Start](docs/screenshots/start.png) | ![Private chat](docs/screenshots/private-chat.png) |
+
+These screenshots come from Wine with a test gateway, and the conversations in them are made up.
+
+### Setup
+
+**1. Gateway (Linux, Python 3.9+)**
+
+```sh
+mkdir ~/tg98 && cp gateway/* ~/tg98/ && cd ~/tg98
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+cp tg98.env.example tg98.env && chmod 600 tg98.env
+# edit tg98.env: API_ID / API_HASH from https://my.telegram.org, and a long random KEY
+.venv/bin/python login.py          # phone number, code, 2FA password (once)
+sudo cp tg98.service /etc/systemd/system/ && sudo systemctl enable --now tg98
+```
+
+The gateway listens on port 9870 and every request must carry the key. Keep it on your LAN only. `firewall.nft` is an example that allows only the Windows 98 machine.
+
+**2. Windows 98**
+
+Download `TG98-1.1.zip` from [Releases](../../releases). Put `TG98.EXE` and `TG98.INI` in a folder, then set `host=` (the gateway's IP) and `key=` (the same KEY) in `TG98.INI`. Open `TG98.EXE`.
+
+### Building
+
+- **On Windows 98:** `BUILD.BAT` (Dev-C++ 4.9.9.2 / GCC 3.4) or `BUILDOW.BAT` (Open Watcom 1.9).
+- **On Linux:** `WATCOM=/path/to/open-watcom-v2 client/build.sh`
+
+Uppercase `.C` is treated as C++ by both GCC and Watcom, so the scripts force C with `-x c` and `-cc`.
+
+### Protocol
+
+Plain text in Windows-1252, one item per line, fields separated by TAB. The first line is `OK...` or `ERRO<TAB>reason`, and line breaks inside a message are sent as `0x1F`.
+
+| Request | Response lines |
+|---|---|
+| `GET /ping?k=KEY` | `OK  name  seq` |
+| `GET /dialogs?k=KEY&n=40` | `id  unread  muted  title  time  preview` |
+| `GET /messages?k=KEY&chat=ID&n=40&read=1` | `msg_id  time  outgoing  sender  text` |
+| `POST /send?k=KEY&chat=ID` (body = text) | `OK  msg_id` |
+| `GET /poll?k=KEY&since=SEQ&wait=25` | `OK  seq`, then `seq  chat_id  outgoing  muted  title  sender  text` |
+
+### Privacy and security
+
+The gateway holds a full login session for your Telegram account (`tg98.session`), so protect that file the way you would a password. Traffic between Windows 98 and the gateway is unencrypted HTTP; use it only on a network you trust.
+
+TG98 is not affiliated with Telegram.
+
+---
+
+## Português
+
+O TG98 é um cliente de Telegram nativo para Windows 95/98/ME. Tem uns 47 KB e é escrito em C89 com Win32 puro e Winsock 1.1, sem DirectX, sem .NET e sem DLLs extras.
+
+O Windows 98 não fala MTProto nem TLS moderno, então uma pequena **ponte** (gateway) faz essa parte. Ela roda em qualquer Linux (um Raspberry Pi serve), entra na *sua* conta do Telegram com o [Telethon](https://github.com/LonamiWebs/Telethon) e oferece ao TG98 um protocolo HTTP/1.0 de texto na rede local.
+
+```
+Windows 98 (TG98.EXE) --HTTP/1.0, cp1252--> gateway.py (Linux) --MTProto--> Telegram
+```
+
+### Recursos
+
+- Lista de conversas com avatar de iniciais coloridas, prévia da última mensagem, hora e contador de não lidas (cinza quando silenciada)
+- Balões: os seus à direita em verde, os recebidos à esquerda, com o nome de quem mandou nos grupos
+- Mensagens longas quebram a linha e rolam num painel próprio (o listbox do Win9x limita cada item a 255 px, por isso o TG98 não usa um)
+- Mensagens novas chegam por long-poll: a janela pisca, o ícone da bandeja muda e o PC apita
+- Enter envia, Shift+Enter quebra a linha, duplo clique num balão copia a mensagem, F5 atualiza
+- Minimizar deixa o TG98 só na bandeja; só abre uma cópia por vez
+- Acentos funcionam em Windows-1252; emojis viram texto, como `:-D`
+
+### Imagens
+
+| Início | Conversa |
+|---|---|
+| ![Início](docs/screenshots/start.png) | ![Conversa](docs/screenshots/private-chat.png) |
+
+As imagens foram feitas no Wine com uma ponte de teste, e as conversas nelas são inventadas.
+
+### Instalação
+
+**1. Ponte (Linux, Python 3.9+)**
+
+```sh
+mkdir ~/tg98 && cp gateway/* ~/tg98/ && cd ~/tg98
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+cp tg98.env.example tg98.env && chmod 600 tg98.env
+# edite o tg98.env: API_ID / API_HASH de https://my.telegram.org e uma KEY longa e aleatória
+.venv/bin/python login.py          # telefone, código, senha de 2 etapas (uma vez)
+sudo cp tg98.service /etc/systemd/system/ && sudo systemctl enable --now tg98
+```
+
+A ponte escuta na porta 9870 e todo pedido precisa da chave. Deixe-a só na rede local. O `firewall.nft` é um exemplo que libera só o PC com Windows 98.
+
+**2. Windows 98**
+
+Baixe o `TG98-1.1.zip` em [Releases](../../releases). Ponha o `TG98.EXE` e o `TG98.INI` numa pasta e preencha `host=` (IP da ponte) e `key=` (a mesma KEY) no `TG98.INI`. Abra o `TG98.EXE`.
+
+### Compilar
+
+- **No Windows 98:** `BUILD.BAT` (Dev-C++ 4.9.9.2 / GCC 3.4) ou `BUILDOW.BAT` (Open Watcom 1.9).
+- **No Linux:** `WATCOM=/caminho/do/open-watcom-v2 client/build.sh`
+
+O GCC e o Watcom tratam `.C` maiúsculo como C++, por isso os scripts forçam C com `-x c` e `-cc`.
+
+### Protocolo
+
+Texto puro em Windows-1252, uma linha por item, campos separados por TAB. A primeira linha é `OK...` ou `ERRO<TAB>motivo`, e as quebras de linha dentro de uma mensagem vêm como `0x1F`. As rotas estão na tabela da seção em inglês.
+
+### Privacidade e segurança
+
+A ponte guarda uma sessão completa da sua conta do Telegram (`tg98.session`), então proteja esse arquivo como uma senha. O tráfego entre o 98 e a ponte é HTTP sem criptografia; use só numa rede de confiança.
+
+O TG98 não tem ligação com o Telegram.

@@ -32,6 +32,10 @@ Windows 98 (TG98.EXE) --HTTP/1.0, cp1252--> gateway.py (Linux) --MTProto--> Tele
 |---|---|
 | ![Start](docs/screenshots/start.png) | ![Private chat](docs/screenshots/private-chat.png) |
 
+| About box | Built with Open Watcom v2 (0 warnings) |
+|---|---|
+| ![About](docs/screenshots/about.png) | ![Open Watcom build](docs/screenshots/open-watcom-build.png) |
+
 These screenshots come from Wine with a test gateway, and the conversations in them are made up.
 
 ### Setup
@@ -105,6 +109,10 @@ Windows 98 (TG98.EXE) --HTTP/1.0, cp1252--> gateway.py (Linux) --MTProto--> Tele
 | Início | Conversa |
 |---|---|
 | ![Início](docs/screenshots/start.png) | ![Conversa](docs/screenshots/private-chat.png) |
+
+| Sobre | Compilado com o Open Watcom v2 (0 avisos) |
+|---|---|
+| ![Sobre](docs/screenshots/about.png) | ![Compilação no Open Watcom](docs/screenshots/open-watcom-build.png) |
 
 As imagens foram feitas no Wine com uma ponte de teste, e as conversas nelas são inventadas.
 

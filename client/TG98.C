@@ -1773,6 +1773,28 @@ static void make_fonts(void)
     g_avatar = make_font(-13, FW_BOLD, "MS Sans Serif");
 }
 
+/* Janela inicial cabe na tela (o CF-27 tem 800x600): no maximo 90% da area util, centralizada.
+ * Maximizar continua no botao da barra de titulo. */
+static void fit_window(int *x, int *y, int *w, int *h)
+{
+    RECT wa;
+    int aw, ah;
+
+    if (!SystemParametersInfo(SPI_GETWORKAREA, 0, &wa, 0)) {
+        wa.left = wa.top = 0;
+        wa.right = GetSystemMetrics(SM_CXSCREEN);
+        wa.bottom = GetSystemMetrics(SM_CYSCREEN);
+    }
+    aw = wa.right - wa.left;
+    ah = wa.bottom - wa.top;
+    if (*w > aw * 9 / 10) *w = aw * 9 / 10;
+    if (*h > ah * 9 / 10) *h = ah * 9 / 10;
+    if (*w < 320) *w = 320;
+    if (*h < 240) *h = 240;
+    *x = wa.left + (aw - *w) / 2;
+    *y = wa.top + (ah - *h) / 2;
+}
+
 int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
 {
     WNDCLASS wc;
@@ -1782,6 +1804,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     ACCEL keys[1];
     DWORD tid;
     HWND other;
+    int win_x, win_y, win_w = 760, win_h = 520;
     (void)prev;
     (void)cmd;
 
@@ -1841,7 +1864,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     wc.hbrBackground = NULL;
     wc.lpszClassName = "TG98Main";
     RegisterClass(&wc);
-    CreateWindow("TG98Main", APP_TITLE, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, 760, 520,
+    fit_window(&win_x, &win_y, &win_w, &win_h);
+    CreateWindow("TG98Main", APP_TITLE, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, win_x, win_y, win_w, win_h,
                  NULL, NULL, inst, NULL);
     update_title();
     ShowWindow(g_main, show);

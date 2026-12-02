@@ -25,6 +25,7 @@ Windows 98 (TG98.EXE) --HTTP/1.0, cp1252--> gateway.py (Linux) --MTProto--> Tele
 - Enter sends, Shift+Enter adds a line break, double-click a bubble to copy it, F5 refreshes
 - Minimize to tray; only one instance runs at a time
 - Accented text is handled in Windows-1252; emoji become text such as `:-D`
+- Uses MS Sans Serif, the Windows 9x system font, so it looks at home on 98
 
 ### Screenshots
 
@@ -36,7 +37,7 @@ Windows 98 (TG98.EXE) --HTTP/1.0, cp1252--> gateway.py (Linux) --MTProto--> Tele
 |---|---|
 | ![About](docs/screenshots/about.png) | ![Open Watcom build](docs/screenshots/open-watcom-build.png) |
 
-These screenshots come from Wine with a test gateway, and the conversations in them are made up.
+These screenshots come from Wine (with Wine's MS Sans Serif clone) and a test gateway, and the conversations in them are made up.
 
 ### Setup
 
@@ -103,6 +104,7 @@ Windows 98 (TG98.EXE) --HTTP/1.0, cp1252--> gateway.py (Linux) --MTProto--> Tele
 - Enter envia, Shift+Enter quebra a linha, duplo clique num balão copia a mensagem, F5 atualiza
 - Minimizar deixa o TG98 só na bandeja; só abre uma cópia por vez
 - Acentos funcionam em Windows-1252; emojis viram texto, como `:-D`
+- Usa a MS Sans Serif, a fonte de sistema do Windows 9x, para combinar com o 98
 
 ### Imagens
 
@@ -114,7 +116,7 @@ Windows 98 (TG98.EXE) --HTTP/1.0, cp1252--> gateway.py (Linux) --MTProto--> Tele
 |---|---|
 | ![Sobre](docs/screenshots/about.png) | ![Compilação no Open Watcom](docs/screenshots/open-watcom-build.png) |
 
-As imagens foram feitas no Wine com uma ponte de teste, e as conversas nelas são inventadas.
+As imagens foram feitas no Wine (com o clone da MS Sans Serif do Wine) e uma ponte de teste, e as conversas nelas são inventadas.
 
 ### Instalação
 

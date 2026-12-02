@@ -1126,12 +1126,12 @@ static void read_config(void)
 
 static void make_fonts(void)
 {
-    /* Tahoma vem com o IE 5+; sem ela o Windows usa a fonte sem serifa parecida */
-    g_font = make_font(-11, FW_NORMAL, "Tahoma");
-    g_bold = make_font(-11, FW_BOLD, "Tahoma");
-    g_small = make_font(-10, FW_NORMAL, "Tahoma");
-    g_big = make_font(-14, FW_BOLD, "Tahoma");
-    g_avatar = make_font(-13, FW_BOLD, "Tahoma");
+    /* MS Sans Serif: a fonte de sistema do Windows 9x (bitmap em 8, 10 e 12 pt) */
+    g_font = make_font(-11, FW_NORMAL, "MS Sans Serif");
+    g_bold = make_font(-11, FW_BOLD, "MS Sans Serif");
+    g_small = make_font(-11, FW_NORMAL, "MS Sans Serif");
+    g_big = make_font(-16, FW_BOLD, "MS Sans Serif");
+    g_avatar = make_font(-13, FW_BOLD, "MS Sans Serif");
 }
 
 int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)

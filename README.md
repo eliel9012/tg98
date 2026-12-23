@@ -65,7 +65,7 @@ The gateway listens on port 9870 and every request must carry the key. Keep it o
 
 **2. Windows**
 
-Version 2.0 has no release yet, so build it as shown below ([Releases](../../releases) has 1.3). Put `TG98.EXE` in a folder and open it: the first time, it asks for the gateway's address, the port and the key (the same KEY) and saves them in `TG98.INI`. A `TG98.INI` from version 1.x works as it is, and so does the 1.3 gateway.
+Download from [Releases](../../releases): `TG98-2.0.zip` for Windows 95, 98 and ME, or `TG98-2.0-NT4-PowerPC.zip` for Windows NT 4.0 on PowerPC. Put the files in a folder and open `TG98.EXE`: the first time, it asks for the gateway's address, the port and the key (the same KEY) and saves them in `TG98.INI`. A `TG98.INI` from version 1.x works as it is, and so does the 1.3 gateway.
 
 ### Building
 
@@ -165,7 +165,7 @@ A ponte escuta na porta 9870 e todo pedido precisa da chave. Deixe-a só na rede
 
 **2. Windows**
 
-A versão 2.0 ainda não tem release: compile como está abaixo (em [Releases](../../releases) está a 1.3). Ponha o `TG98.EXE` numa pasta e abra: na primeira vez ele pede o endereço da ponte, a porta e a chave (a mesma KEY) e guarda tudo no `TG98.INI`. O `TG98.INI` da versão 1.x serve sem mudar nada, e a ponte 1.3 também.
+Baixe em [Releases](../../releases): `TG98-2.0.zip` para Windows 95, 98 e ME, ou `TG98-2.0-NT4-PowerPC.zip` para Windows NT 4.0 em PowerPC. Ponha os arquivos numa pasta e abra o `TG98.EXE`: na primeira vez ele pede o endereço da ponte, a porta e a chave (a mesma KEY) e guarda tudo no `TG98.INI`. O `TG98.INI` da versão 1.x serve sem mudar nada, e a ponte 1.3 também.
 
 ### Compilar
 

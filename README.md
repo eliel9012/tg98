@@ -46,6 +46,10 @@ The interface is in Portuguese.
 |---|---|
 | ![Connection settings](docs/screenshots/config.png) | ![TG98 on Windows NT 4.0 PowerPC](docs/screenshots/nt-powerpc.png) |
 
+| About |
+|---|
+| ![About](docs/screenshots/about.png) |
+
 These screenshots come from Windows 95 and Windows NT 4.0 PowerPC running in emulators, with a test gateway. The conversations and the photo in them are made up.
 
 ### Setup
@@ -65,7 +69,7 @@ The gateway listens on port 9870 and every request must carry the key. Keep it o
 
 **2. Windows**
 
-Download from [Releases](../../releases): `TG98-2.0.zip` for Windows 95, 98 and ME, or `TG98-2.0-NT4-PowerPC.zip` for Windows NT 4.0 on PowerPC. Put the files in a folder and open `TG98.EXE`: the first time, it asks for the gateway's address, the port and the key (the same KEY) and saves them in `TG98.INI`. A `TG98.INI` from version 1.x works as it is, and so does the 1.3 gateway.
+Download from [Releases](../../releases): `TG98-2.0.1.zip` for Windows 95, 98 and ME, or `TG98-2.0.1-NT4-PowerPC.zip` for Windows NT 4.0 on PowerPC. Put the files in a folder and open `TG98.EXE`: the first time, it asks for the gateway's address, the port and the key (the same KEY) and saves them in `TG98.INI`. A `TG98.INI` from version 1.x works as it is, and so does the 1.3 gateway.
 
 ### Building
 
@@ -146,6 +150,10 @@ Windows 98 (TG98.EXE) --HTTP/1.0, cp1252--> gateway.py (Linux) --MTProto--> Tele
 |---|---|
 | ![Configurar conexão](docs/screenshots/config.png) | ![TG98 no Windows NT 4.0 PowerPC](docs/screenshots/nt-powerpc.png) |
 
+| Sobre |
+|---|
+| ![Sobre](docs/screenshots/about.png) |
+
 As telas são do Windows 95 e do Windows NT 4.0 PowerPC em emuladores, com uma ponte de teste. As conversas e a foto são inventadas.
 
 ### Instalação
@@ -165,7 +173,7 @@ A ponte escuta na porta 9870 e todo pedido precisa da chave. Deixe-a só na rede
 
 **2. Windows**
 
-Baixe em [Releases](../../releases): `TG98-2.0.zip` para Windows 95, 98 e ME, ou `TG98-2.0-NT4-PowerPC.zip` para Windows NT 4.0 em PowerPC. Ponha os arquivos numa pasta e abra o `TG98.EXE`: na primeira vez ele pede o endereço da ponte, a porta e a chave (a mesma KEY) e guarda tudo no `TG98.INI`. O `TG98.INI` da versão 1.x serve sem mudar nada, e a ponte 1.3 também.
+Baixe em [Releases](../../releases): `TG98-2.0.1.zip` para Windows 95, 98 e ME, ou `TG98-2.0.1-NT4-PowerPC.zip` para Windows NT 4.0 em PowerPC. Ponha os arquivos numa pasta e abra o `TG98.EXE`: na primeira vez ele pede o endereço da ponte, a porta e a chave (a mesma KEY) e guarda tudo no `TG98.INI`. O `TG98.INI` da versão 1.x serve sem mudar nada, e a ponte 1.3 também.
 
 ### Compilar
 

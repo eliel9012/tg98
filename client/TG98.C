@@ -2301,7 +2301,7 @@ static void about(void)
     label(d, "O TG98 n\343o \351 um produto do Telegram.", 60, 98, 258, 14, g_font);
     label(d, "Emojis: Twemoji (CC-BY 4.0),\ngithub.com/jdecked/twemoji", 60, 118, 258, 28, g_font);
     label(d, APP_COMPILER, 60, 152, 258, 14, g_font);
-    label(d, "\251 Copyright Eliel9012 2026", 60, 170, 258, 14, g_bold);
+    label(d, "\251 Eliel 2026", 60, 170, 258, 14, g_bold);
     CreateWindow("STATIC", NULL, WS_CHILD | WS_VISIBLE | SS_ETCHEDHORZ, 12, 191, 306, 2, d, (HMENU)-1, g_inst, NULL);
     run_dialog(d, control(d, "BUTTON", "OK", BS_DEFPUSHBUTTON, 243, 200, 75, 23, IDOK));
 }

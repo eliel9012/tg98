@@ -1,16 +1,16 @@
-# TG98 — Telegram for Windows 98
+# TG98 — Telegram for Windows 95, 98 and NT 4.0 PowerPC
 
 **[English](#english) · [Português](#português)**
 
-![TG98 group chat](docs/screenshots/group-chat.png)
+![TG98 private chat](docs/screenshots/private-chat.png)
 
 ---
 
 ## English
 
-TG98 is a native Telegram client for Windows 95/98/ME. It is about 128 KB (most of it the emoji images), written in C89 against plain Win32 and Winsock 1.1, with no DirectX, no .NET and no extra DLLs.
+TG98 is a native Telegram client for Windows 95, 98, ME and NT 4.0, in the style of a 1998 messenger. There is also a build for **Windows NT 4.0 on PowerPC**. The program is about 150 KB (most of it the emoji images), written in C89 against plain Win32 and Winsock 1.1, with no DirectX, no .NET and no extra DLLs.
 
-Windows 98 can't speak MTProto or modern TLS, so a small **gateway** does that part. It runs on any Linux box (a Raspberry Pi works fine), logs in to *your* Telegram account with [Telethon](https://github.com/LonamiWebs/Telethon) and offers TG98 a tiny HTTP/1.0 text protocol on the local network.
+These systems can't speak MTProto or modern TLS, so a small **gateway** does that part. It runs on any Linux box (a Raspberry Pi works fine), logs in to *your* Telegram account with [Telethon](https://github.com/LonamiWebs/Telethon) and offers TG98 a tiny HTTP/1.0 text protocol on the local network.
 
 ```
 Windows 98 (TG98.EXE) --HTTP/1.0, cp1252--> gateway.py (Linux) --MTProto--> Telegram
@@ -18,36 +18,35 @@ Windows 98 (TG98.EXE) --HTTP/1.0, cp1252--> gateway.py (Linux) --MTProto--> Tele
 
 ### Features
 
-- Chat list with colored initials avatars, last message preview, time and unread counter (gray when muted)
-- Chat bubbles: yours on the right in green, received on the left, with the sender's name in groups
-- Long messages wrap and scroll in a custom view (the Win9x listbox caps item height at 255 px, so TG98 doesn't use one)
-- New messages arrive by long-poll: the window flashes, the tray icon changes and the PC beeps
-- Enter sends, Shift+Enter adds a line break, double-click a bubble to copy it, F5 refreshes
-- Minimize to tray; only one instance runs at a time
-- Accented text is handled in Windows-1252
-- Color emoji: 233 common ones (Twemoji, 16×16) are drawn in messages, previews and names, and a smiley button opens an emoji picker. Picked emoji go out as `:name:` and the gateway turns them back into real emoji. Others become text, such as `:-D`
-- Photos: received photos appear inside the bubble (up to 240×180), loaded one at a time as you scroll to them. Double-click a photo to open it larger (up to 640×480). The gateway converts them to 8-bit BMP, so Windows 98 needs no JPEG decoder
-- Uses MS Sans Serif, the Windows 9x system font, so it looks at home on 98
+- A regular Windows 98 window: menus, toolbar, contact list, conversation, status bar. It follows the system colors and font, fits a 640×480 screen and looks right in 256 colors
+- Conversations read like a messenger log: "Marina says:" in that person's color, the text, and the time on the right, with a line between days
+- Contact list with unread counters and a preview of the last message. Type in **Localizar** (Ctrl+F) to filter it; accents don't matter. F6 jumps to the next unread conversation
+- The network runs in the background, so the window never freezes while the gateway answers
+- Each conversation keeps its own draft, so switching never carries text to the wrong person. If a message can't be sent, the text goes back to the box
+- A conversation only counts as read when its window is in front. New messages flash the window, change the tray icon and beep
+- Reading older messages is not interrupted when new ones arrive; "Mostrar mensagens anteriores" loads up to 200
+- Color emoji: 233 common ones (Twemoji, 16×16), with a picker (Ctrl+E). Picked emoji go out as `:name:` and the gateway turns them back into real emoji
+- Photos appear in the conversation (up to 240×180); double-click for a larger view (up to 640×480). The gateway converts them to 8-bit BMP, so no JPEG decoder is needed
+- Works from the keyboard: Tab, arrows, Enter to send, Shift+Enter for a new line, Esc to close the conversation. Right-click a message to copy it
+- The window position, the list width and the options are remembered. The gateway address and key are set in **Arquivo > Configurar conexão**
+
+The interface is in Portuguese.
 
 ### Screenshots
 
-| Start | Emoji picker |
+| Start | Group chat |
 |---|---|
-| ![Start](docs/screenshots/start.png) | ![Emoji picker](docs/screenshots/emoji-picker.png) |
+| ![Start](docs/screenshots/start.png) | ![Group chat](docs/screenshots/group-chat.png) |
 
-| Photo in a chat | Double-click: larger photo |
+| Emoji picker | Double-click: larger photo |
 |---|---|
-| ![Photo](docs/screenshots/photo.png) | ![Photo viewer](docs/screenshots/photo-viewer.png) |
+| ![Emoji picker](docs/screenshots/emoji-picker.png) | ![Photo viewer](docs/screenshots/photo-viewer.png) |
 
-| Private chat | |
+| Connection settings | Windows NT 4.0 on PowerPC |
 |---|---|
-| ![Private chat](docs/screenshots/private-chat.png) | |
+| ![Connection settings](docs/screenshots/config.png) | ![TG98 on Windows NT 4.0 PowerPC](docs/screenshots/nt-powerpc.png) |
 
-| About box | Built with Open Watcom v2 (0 warnings) |
-|---|---|
-| ![About](docs/screenshots/about.png) | ![Open Watcom build](docs/screenshots/open-watcom-build.png) |
-
-These screenshots come from Wine (with Wine's MS Sans Serif clone) and a test gateway, and the conversations and photos in them are made up.
+These screenshots come from Windows 95 and Windows NT 4.0 PowerPC running in emulators, with a test gateway. The conversations and the photo in them are made up.
 
 ### Setup
 
@@ -64,18 +63,21 @@ sudo cp tg98.service /etc/systemd/system/ && sudo systemctl enable --now tg98
 
 The gateway listens on port 9870 and every request must carry the key. Keep it on your LAN only. `firewall.nft` is an example that allows only the Windows 98 machine.
 
-**2. Windows 98**
+**2. Windows**
 
-Download `TG98-1.3.zip` from [Releases](../../releases). Put `TG98.EXE` and `TG98.INI` in a folder, then set `host=` (the gateway's IP) and `key=` (the same KEY) in `TG98.INI`. Open `TG98.EXE`.
+Version 2.0 has no release yet, so build it as shown below ([Releases](../../releases) has 1.3). Put `TG98.EXE` in a folder and open it: the first time, it asks for the gateway's address, the port and the key (the same KEY) and saves them in `TG98.INI`. A `TG98.INI` from version 1.x works as it is, and so does the 1.3 gateway.
 
 ### Building
 
 - **On Windows 98:** `BUILD.BAT` (Dev-C++ 4.9.9.2 / GCC 3.4) or `BUILDOW.BAT` (Open Watcom 1.9).
-- **On Linux:** `WATCOM=/path/to/open-watcom-v2 client/build.sh`
+- **On Linux or macOS:** `WATCOM=/path/to/open-watcom-v2 client/build.sh`
+- **For Windows NT 4.0 PowerPC:** `WATCOM=/path/to/open-watcom-v2 client/ntppc/build.sh` (needs Docker and Python 3). GCC compiles the same `TG98.C`, and `elf2pe.py` turns the result into a Windows program: `client/ntppc/build/TG98.EXE`
 
 Uppercase `.C` is treated as C++ by both GCC and Watcom, so the scripts force C with `-x c` and `-cc`.
 
-The emoji list is `gateway/emoji.txt`; its line order is the emoji number, so only add new ones at the end. After changing it, run `python3 client/mkemoji.py /folder/with/twemoji/72x72` (Pillow needed) to rebuild `EMOJI.BMP`, `EMOJIM.BMP` and `EMOJI.H`, and copy the new `emoji.txt` next to `gateway.py`.
+The emoji list is `gateway/emoji.txt`; its line order is the emoji number, so only add new ones at the end. After changing it, run `python3 client/mkemoji.py /folder/with/twemoji/72x72` (Pillow needed) to rebuild `EMOJI.BMP`, `EMOJIM.BMP` and `EMOJI.H`, and copy the new `emoji.txt` next to `gateway.py`. The icon and the toolbar pictures are drawn by `python3 client/mkart.py`.
+
+Tested on Windows 95 (640×480 in 256 colors and 800×600) and on Windows NT 4.0 PowerPC (1024×768), both in emulators. Not yet tested: Windows 98 and ME for version 2.0, NT 4.0 on Intel, a real PowerPC machine, and the two `.BAT` builds.
 
 ### Protocol
 
@@ -108,7 +110,7 @@ Emoji images: [Twemoji](https://github.com/jdecked/twemoji) by Twitter, Inc. and
 
 ## Português
 
-O TG98 é um cliente de Telegram nativo para Windows 95/98/ME. Tem uns 128 KB (a maior parte são as imagens dos emojis) e é escrito em C89 com Win32 puro e Winsock 1.1, sem DirectX, sem .NET e sem DLLs extras.
+O TG98 é um cliente nativo do Telegram para Windows 95, 98, ME e NT 4.0, no estilo de um mensageiro de 1998. Há também uma versão para **Windows NT 4.0 em PowerPC**. O programa tem uns 150 KB (a maior parte são as imagens dos emojis), em C89 com Win32 puro e Winsock 1.1, sem DirectX, sem .NET e sem DLL extra.
 
 O Windows 98 não fala MTProto nem TLS moderno, então uma pequena **ponte** (gateway) faz essa parte. Ela roda em qualquer Linux (um Raspberry Pi serve), entra na *sua* conta do Telegram com o [Telethon](https://github.com/LonamiWebs/Telethon) e oferece ao TG98 um protocolo HTTP/1.0 de texto na rede local.
 
@@ -118,36 +120,33 @@ Windows 98 (TG98.EXE) --HTTP/1.0, cp1252--> gateway.py (Linux) --MTProto--> Tele
 
 ### Recursos
 
-- Lista de conversas com avatar de iniciais coloridas, prévia da última mensagem, hora e contador de não lidas (cinza quando silenciada)
-- Balões: os seus à direita em verde, os recebidos à esquerda, com o nome de quem mandou nos grupos
-- Mensagens longas quebram a linha e rolam num painel próprio (o listbox do Win9x limita cada item a 255 px, por isso o TG98 não usa um)
-- Mensagens novas chegam por long-poll: a janela pisca, o ícone da bandeja muda e o PC apita
-- Enter envia, Shift+Enter quebra a linha, duplo clique num balão copia a mensagem, F5 atualiza
-- Minimizar deixa o TG98 só na bandeja; só abre uma cópia por vez
-- Acentos funcionam em Windows-1252
-- Emojis coloridos: 233 dos mais usados (Twemoji, 16×16) aparecem nas mensagens, prévias e nomes, e o botão do sorriso abre uma tabela de emojis. O escolhido vai como `:nome:` e a ponte o transforma no emoji de verdade. Os outros viram texto, como `:-D`
-- Fotos: as fotos recebidas aparecem dentro do balão (até 240×180) e carregam uma por vez, conforme aparecem na tela. Duplo clique abre a foto grande (até 640×480). A ponte converte em BMP de 8 bits, então o 98 não precisa decodificar JPEG
-- Usa a MS Sans Serif, a fonte de sistema do Windows 9x, para combinar com o 98
+- Janela comum do Windows 98: menus, barra de ferramentas, lista de conversas, conversa e barra de status. Segue as cores e a fonte do sistema, cabe em 640×480 e fica certa em 256 cores
+- A conversa se lê como num mensageiro: "Marina diz:" na cor de cada pessoa, o texto e a hora à direita, com uma linha entre os dias
+- Lista com o número de não lidas e a prévia da última mensagem. Digite em **Localizar** (Ctrl+F) para filtrar, com ou sem acento. F6 vai para a próxima não lida
+- A rede roda em segundo plano: a janela não trava enquanto a ponte responde
+- Cada conversa tem o seu rascunho: trocar de conversa não leva o texto para outra pessoa. Se o envio falha, o texto volta para a caixa
+- A conversa só conta como lida com a janela na frente. Mensagem nova pisca a janela, troca o ícone perto do relógio e toca um aviso
+- Quem lê mensagens antigas não é puxado para o fim quando chega uma nova; "Mostrar mensagens anteriores" busca até 200
+- Emojis coloridos: 233 dos mais comuns (Twemoji, 16×16), com tabela para escolher (Ctrl+E). O emoji escolhido sai como `:nome:` e a ponte o transforma em emoji de verdade
+- Fotos dentro da conversa (até 240×180); dois cliques abrem maior (até 640×480). A ponte converte para BMP de 8 bits, então não precisa de decodificador de JPEG
+- Funciona pelo teclado: Tab, setas, Enter envia, Shift+Enter muda de linha, Esc fecha a conversa. O botão direito copia a mensagem
+- Guarda a posição da janela, a largura da lista e as opções. O endereço e a chave da ponte ficam em **Arquivo > Configurar conexão**
 
 ### Imagens
 
-| Início | Tabela de emojis |
+| Início | Conversa em grupo |
 |---|---|
-| ![Início](docs/screenshots/start.png) | ![Tabela de emojis](docs/screenshots/emoji-picker.png) |
+| ![Início](docs/screenshots/start.png) | ![Conversa em grupo](docs/screenshots/group-chat.png) |
 
-| Foto na conversa | Duplo clique: foto grande |
+| Tabela de emojis | Dois cliques: foto maior |
 |---|---|
-| ![Foto](docs/screenshots/photo.png) | ![Foto grande](docs/screenshots/photo-viewer.png) |
+| ![Tabela de emojis](docs/screenshots/emoji-picker.png) | ![Foto maior](docs/screenshots/photo-viewer.png) |
 
-| Conversa | |
+| Configurar a conexão | Windows NT 4.0 em PowerPC |
 |---|---|
-| ![Conversa](docs/screenshots/private-chat.png) | |
+| ![Configurar conexão](docs/screenshots/config.png) | ![TG98 no Windows NT 4.0 PowerPC](docs/screenshots/nt-powerpc.png) |
 
-| Sobre | Compilado com o Open Watcom v2 (0 avisos) |
-|---|---|
-| ![Sobre](docs/screenshots/about.png) | ![Compilação no Open Watcom](docs/screenshots/open-watcom-build.png) |
-
-As imagens foram feitas no Wine (com o clone da MS Sans Serif do Wine) e uma ponte de teste, e as conversas e fotos nelas são inventadas.
+As telas são do Windows 95 e do Windows NT 4.0 PowerPC em emuladores, com uma ponte de teste. As conversas e a foto são inventadas.
 
 ### Instalação
 
@@ -164,18 +163,21 @@ sudo cp tg98.service /etc/systemd/system/ && sudo systemctl enable --now tg98
 
 A ponte escuta na porta 9870 e todo pedido precisa da chave. Deixe-a só na rede local. O `firewall.nft` é um exemplo que libera só o PC com Windows 98.
 
-**2. Windows 98**
+**2. Windows**
 
-Baixe o `TG98-1.3.zip` em [Releases](../../releases). Ponha o `TG98.EXE` e o `TG98.INI` numa pasta e preencha `host=` (IP da ponte) e `key=` (a mesma KEY) no `TG98.INI`. Abra o `TG98.EXE`.
+A versão 2.0 ainda não tem release: compile como está abaixo (em [Releases](../../releases) está a 1.3). Ponha o `TG98.EXE` numa pasta e abra: na primeira vez ele pede o endereço da ponte, a porta e a chave (a mesma KEY) e guarda tudo no `TG98.INI`. O `TG98.INI` da versão 1.x serve sem mudar nada, e a ponte 1.3 também.
 
 ### Compilar
 
 - **No Windows 98:** `BUILD.BAT` (Dev-C++ 4.9.9.2 / GCC 3.4) ou `BUILDOW.BAT` (Open Watcom 1.9).
-- **No Linux:** `WATCOM=/caminho/do/open-watcom-v2 client/build.sh`
+- **No Linux ou no macOS:** `WATCOM=/caminho/do/open-watcom-v2 client/build.sh`
+- **Para Windows NT 4.0 PowerPC:** `WATCOM=/caminho/do/open-watcom-v2 client/ntppc/build.sh` (precisa de Docker e Python 3). O GCC compila o mesmo `TG98.C` e o `elf2pe.py` transforma o resultado num programa do Windows: `client/ntppc/build/TG98.EXE`
 
 O GCC e o Watcom tratam `.C` maiúsculo como C++, por isso os scripts forçam C com `-x c` e `-cc`.
 
-A lista de emojis é o `gateway/emoji.txt`; a ordem das linhas é o número do emoji, então só acrescente no fim. Depois de mudar, rode `python3 client/mkemoji.py /pasta/com/twemoji/72x72` (precisa do Pillow) para refazer `EMOJI.BMP`, `EMOJIM.BMP` e `EMOJI.H`, e copie o `emoji.txt` novo para junto do `gateway.py`.
+A lista de emojis é o `gateway/emoji.txt`; a ordem das linhas é o número do emoji, então só acrescente no fim. Depois de mudar, rode `python3 client/mkemoji.py /pasta/com/twemoji/72x72` (precisa do Pillow) para refazer `EMOJI.BMP`, `EMOJIM.BMP` e `EMOJI.H`, e copie o `emoji.txt` novo para junto do `gateway.py`. O ícone e os desenhos dos botões saem de `python3 client/mkart.py`.
+
+Testado no Windows 95 (640×480 em 256 cores e 800×600) e no Windows NT 4.0 PowerPC (1024×768), os dois em emulador. Ainda sem teste: Windows 98 e ME na versão 2.0, NT 4.0 em Intel, um PowerPC de verdade e as duas compilações por `.BAT`.
 
 ### Protocolo
 
